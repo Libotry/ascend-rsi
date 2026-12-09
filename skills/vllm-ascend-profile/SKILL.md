@@ -22,8 +22,10 @@ description: 对既有 vLLM-Ascend 离线 profiling 导出产物进行总控分�
 | 全面分析 | [validate](<../vllm-ascend-profile-validate/SKILL.md>) → [overview](<../vllm-ascend-profile-overview/SKILL.md>) → 根据事实最多三个专题 |
 | 仅校验 | [validate](<../vllm-ascend-profile-validate/SKILL.md>) 后停止，不要求窗口 |
 | 算子/Shape/转换/融合候选 | validate → [compute](<../vllm-ascend-profile-compute/SKILL.md>) |
-| 通信/HCCL/快慢 Rank | validate → 必要 overview → [communication](<../vllm-ascend-profile-communication/SKILL.md>) |
-| 空泡/API慢/Host下发 | validate → overview → [schedule](<../vllm-ascend-profile-schedule/SKILL.md>) |
+| 通信/HCCL/快慢 Rank | validate → 必要 overview → [communication](<../vllm-ascend-profile-communication/SKILL.md>)（支持 SQLite HCCL 逐实例、并行通信域映射、`cluster_analysis_output` 及同机单调时钟起跑偏移估算） |
+| 空泡/API慢/Host下发 | validate → overview → [schedule](<../vllm-ascend-profile-schedule/SKILL.md>)（可配合 `correlate` 下钻） |
+| 显存/KV Cache/碎片 | validate → `topic --name memory`（读取 `memory_record`/`operator_memory`/`npu_module_mem` 或 SQLite `MEMORY_RECORD`；`profile_memory=false` 时回执 `not_applicable`） |
+| 双次优化前后对比 | 对两次已完成 Run 调用 `compare --baseline RUN_A --candidate RUN_B --output OUT`，同级输出 `summary.md`/`report.md`/`result.json` |
 
 六 Skill 平级且可直接调用；没有子 Skill 调度机制时，在同一 Agent 内顺序加载对应文档，不创建三套上游 Agent。
 

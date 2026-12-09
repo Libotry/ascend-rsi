@@ -19,7 +19,8 @@ import time
 from . import __version__
 
 ROOT = Path(__file__).resolve().parent.parent
-TOPICS = ("overview", "compute", "communication", "schedule")
+TOPICS = ("overview", "compute", "communication", "schedule", "memory")
+COMPREHENSIVE_TOPICS = ("overview", "compute", "communication", "schedule")
 STATUSES = {"completed", "limited", "insufficient_data", "unsupported", "not_applicable", "failed", "not_requested"}
 DEFAULT_BUDGETS = {"max_files": 10000, "max_depth": 8, "max_rows": 1000000, "max_total_rows": 4000000, "timeout_s": 300}
 
@@ -102,7 +103,7 @@ def request(value):
             raise Error("PATH_ESCAPE", "input and output trees must be separate", 2)
     goal = value.get("goal", "overview")
     if goal not in (*TOPICS, "validate", "comprehensive"): raise Error("INVALID_REQUEST", "unknown goal", 2)
-    topics = value.get("topics", list(TOPICS) if goal == "comprehensive" else ([] if goal == "validate" else [goal]))
+    topics = value.get("topics", list(COMPREHENSIVE_TOPICS) if goal == "comprehensive" else ([] if goal == "validate" else [goal]))
     if not isinstance(topics, list) or any(x not in TOPICS for x in topics) or len(topics) != len(set(topics)):
         raise Error("INVALID_REQUEST", "topics must be unique supported names", 2)
     selection = value.get("window_selection", {})
@@ -257,12 +258,28 @@ def topic_result(run, name):
             status = "insufficient_data"; reasons.append("NO_TIMED_OR_NUMERIC_EVIDENCE")
     elif name == "communication":
         caps = context.get("capabilities", {})
-        if not caps.get("communication"):
+        anc = inv.get("ancillary") or {}
+        if not caps.get("communication") and not caps.get("cluster_summary"):
             status = "insufficient_data"; reasons.append("COMMUNICATION_COVERAGE_UNKNOWN")
-        elif not has_timeline:
+        elif not has_timeline and not caps.get("cluster_summary") and not anc.get("sqlite_hccl"):
             status = "insufficient_data"; reasons.append("NO_TIMED_OR_NUMERIC_EVIDENCE")
         else:
-            status = "limited"; reasons.extend(["CLOCK_RELATION_UNKNOWN", "TRANSPORT_CAUSE_NOT_PROVEN"])
+            status = "limited"
+            if caps.get("clock_alignment") == "same_node_verified":
+                reasons.append("SAME_NODE_CLOCK_ESTIMATED_NO_PTP")
+            else:
+                reasons.append("CLOCK_RELATION_UNKNOWN")
+            reasons.append("TRANSPORT_CAUSE_NOT_PROVEN")
+    elif name == "memory":
+        caps = context.get("capabilities", {})
+        anc = inv.get("ancillary") or {}
+        pinfos = anc.get("profiler_info") or []
+        if caps.get("memory"):
+            status = "completed"
+        elif pinfos and all(p.get("profile_memory") is False for p in pinfos):
+            status = "not_applicable"; reasons.append("PROFILE_MEMORY_DISABLED")
+        else:
+            status = "insufficient_data"; reasons.append("MEMORY_ARTIFACTS_ABSENT")
     elif name == "schedule":
         reasons.append("HOST_LAUNCH_CHAIN_REQUIRED")
         if has_timeline:
@@ -440,6 +457,26 @@ def render_summary(result, context, inventory):
 
     lines.append(f"- **可信度与边界**：分析质量为 **{quality_cn}**；仅基于已有本地导出产物只读计算，未连接 NPU 或验证优化收益，根因归类在缺少逐事件 Host 链/跨卡公共时钟时均保持“待核实假设”。")
 
+    # Same-node clock alignment & Prefill/Decode phase hint
+    clock_info = anc.get("clock_alignment") or {}
+    phase_hint = anc.get("phase_hint") or {}
+    if clock_info.get("clock_alignment_scope") in ("same_node_verified", "same_node_only_cross_node_unaligned"):
+        for nd in clock_info.get("nodes") or []:
+            if nd.get("same_node_aligned") and nd.get("max_start_skew_ms") is not None:
+                lines.append(
+                    f"- **同机时钟起跑偏移（{clean_text(nd['node_id'])}）**：基于主机单调时钟估算（残差 {nd['wall_monotonic_residual_ms']} ms），"
+                    f"**{clean_text(_short_rank(nd['earliest_rank']))}** 最早起步，**{clean_text(_short_rank(nd['latest_rank']))}** 最晚起步（滞后 **+{nd['max_start_skew_ms']} ms**）。"
+                )
+    if phase_hint and phase_hint.get("inferred_phase") not in (None, "unknown"):
+        phase_cn = {
+            "prefill_or_chunked_prefill_likely": "疑似 Prefill / Chunked Prefill 阶段",
+            "prefill_likely": "疑似 Prefill 阶段",
+            "decode_likely": "疑似 Decode 阶段",
+            "mixed_prefill_and_decode_likely": "疑似 Prefill + Decode 混合阶段",
+        }.get(phase_hint["inferred_phase"], phase_hint["inferred_phase"])
+        ev_str = "、".join(phase_hint.get("evidence") or [])
+        lines.append(f"- **阶段启发线索（未验证）**：{phase_cn}（依据：{clean_text(ev_str)}）。")
+
     if rows:
         lines += ["", "## 二、各卡耗时一眼看懂", "", "| 卡 (Rank) | 窗口 | 整步跨度 | NPU 计算 | 集合通信 | 暴露通信 | 全流空窗 (占比) | 直观判断 |", "|---|---|---:|---:|---:|---:|---:|---|"]
         straggler_keys = {r["rank_key"] for r in stragglers}
@@ -607,6 +644,68 @@ def render_summary(result, context, inventory):
                 f"| {clean_text(h.get('name'))} | {clean_text(core)} | {h.get('count', 0)} | "
                 f"{_fmt_ms(h.get('duration_ns'))} | {p50} | {clean_text('，'.join(clues) if clues else '无PMU')} |"
             )
+
+    # Memory, SQLite HCCL, Group Mapping, and Cluster summaries when present
+    mem_recs = anc.get("memory_record") or []
+    op_mems = anc.get("operator_memory") or []
+    mod_mems = anc.get("npu_module_mem") or []
+    pinfos = anc.get("profiler_info") or []
+    if mem_recs or op_mems or mod_mems:
+        lines += ["", "## 四（续）、显存剖析摘要（Memory）", ""]
+        if mem_recs:
+            lines += ["| 卡 (Rank) | 峰值已分配 (Allocated) | 峰值预留 (Reserved) | 峰值活跃 (Active) | 峰值碎片率 |", "|---|---:|---:|---:|---:|"]
+            for m in sorted(mem_recs, key=lambda x: x["rank_key"])[:16]:
+                pa = f"{m['peak_allocated_mb']:.1f} MB" if m.get("peak_allocated_mb") is not None else "—"
+                pr = f"{m['peak_reserved_mb']:.1f} MB" if m.get("peak_reserved_mb") is not None else "—"
+                pact = f"{m['peak_active_mb']:.1f} MB" if m.get("peak_active_mb") is not None else "—"
+                fr = f"{m['peak_fragmentation_pct']:.1f}%" if m.get("peak_fragmentation_pct") is not None else "—"
+                lines.append(f"| {clean_text(_short_rank(m['rank_key']))} | {pa} | {pr} | {pact} | {fr} |")
+        if mod_mems:
+            mods = mod_mems[0].get("peak_reserved_by_module_mb") or {}
+            if mods:
+                lines.append("- **模块级峰值预留**：" + "，".join(f"{clean_text(k)}={v:.1f} MB" for k, v in sorted(mods.items(), key=lambda kv: -kv[1])))
+        if op_mems:
+            om = op_mems[0]
+            lines.append(f"- **算子显存分配（{clean_text(_short_rank(om['rank_key']))}）**：未释放分配 {om.get('unreleased_count', 0)} 笔，合计 **{om.get('unreleased_total_mb', 0):.1f} MB**。")
+            tops = om.get("top_allocators") or []
+            if tops:
+                lines += ["", "| Top 分配算子 | 次数 | 累计分配 | 单次最大 | 未释放 |", "|---|---:|---:|---:|---:|"]
+                for op in tops[:6]:
+                    lines.append(f"| {clean_text(op['name'])} | {op['count']} | {op['total_mb']:.2f} MB | {op['max_mb']:.2f} MB | {op['unreleased_mb']:.2f} MB |")
+    elif pinfos and all(p.get("profile_memory") is False for p in pinfos):
+        lines += ["", "## 四（续）、显存剖析状态", "", "- 本次采集配置 `profile_memory=false`，未导出显存记录（不适用，如需查显存/KV Cache 峰值请在下次采集开启 `profile_memory=True`）。"]
+
+    sqlite_hccls = anc.get("sqlite_hccl") or []
+    group_maps = anc.get("group_mapping") or []
+    cluster_steps = anc.get("cluster_step_trace") or []
+    if sqlite_hccls or group_maps or cluster_steps:
+        lines += ["", "## 四（续）、通信域与大集群/SQLite HCCL 详情", ""]
+        gmap = {}
+        for gm in group_maps:
+            gmap.update(gm.get("groups") or {})
+        if gmap:
+            lines.append("- **已识别并行通信域映射**：" + "；".join(
+                f"`{clean_text(gh[:16])}` → **{clean_text(info['group_name'])}** (ranks={clean_text(info['global_ranks'])})"
+                for gh, info in list(gmap.items())[:8]
+            ))
+        for sh in sqlite_hccls[:4]:
+            lines.append(f"- **{clean_text(_short_rank(sh['rank_key']))} SQLite HCCL 实例**（共 {sh['total_ops']} 条，含小任务表={sh['has_task_info']}）：")
+            for inst in (sh.get("top_instances") or [])[:5]:
+                glabel = (gmap.get(inst["group_hash"]) or {}).get("group_name") or inst["group_hash"]
+                bw_s = f"{inst['transport_bw_gbs']} GB/s" if inst.get("transport_bw_gbs") is not None else "未知"
+                lines.append(
+                    f"  - `{clean_text(inst['op_name'])}`（组 `{clean_text(glabel)}`）：总耗时 {inst['elapse_ms']} ms，"
+                    f"Notify Wait={inst['notify_wait_ms']} ms，搬运={inst['transport_ms']} ms（{inst['transport_mb']} MB，{bw_s}），"
+                    f"门禁判定：**{inst['wait_gate']}**"
+                )
+        for cs in cluster_steps[:2]:
+            lines.append(f"- **集群级汇总 (`{clean_text(cs['relative_locator'])}` 共 {cs['row_count']} 行)**：")
+            if cs.get("computing_spread"):
+                lines.append(f"  - Computing 跨度：最小 Rank {clean_text(cs['computing_spread']['min'][0])} ({cs['computing_spread']['min'][1]}) ~ 最大 Rank {clean_text(cs['computing_spread']['max'][0])} ({cs['computing_spread']['max'][1]})")
+            if cs.get("comm_not_overlapped_spread"):
+                lines.append(f"  - 暴露通信跨度：最小 Rank {clean_text(cs['comm_not_overlapped_spread']['min'][0])} ({cs['comm_not_overlapped_spread']['min'][1]}) ~ 最大 Rank {clean_text(cs['comm_not_overlapped_spread']['max'][0])} ({cs['comm_not_overlapped_spread']['max'][1]})")
+            if cs.get("free_spread"):
+                lines.append(f"  - Free 空隙跨度：最小 Rank {clean_text(cs['free_spread']['min'][0])} ({cs['free_spread']['min'][1]}) ~ 最大 Rank {clean_text(cs['free_spread']['max'][0])} ({cs['free_spread']['max'][1]})")
 
     lines += ["", "## 五、建议下一步怎么查（按优先级，均未自动执行）", ""]
     if system_host_bound:
@@ -787,6 +886,58 @@ def run_correlate(run, rank_arg=None, min_gap_ms=1.0, top_gaps=10, max_calls=50,
         return corr, dest
 
 
+def run_compare(baseline_dir, candidate_dir, output_dir):
+    from .compare import compare_runs, render_compare_report, render_compare_summary
+
+    def checked(raw, must_exist=False):
+        if str(raw).startswith(("\\\\", "//")):
+            raise Error("PATH_ESCAPE", "network paths are not supported", 2)
+        orig = Path(raw).expanduser().absolute()
+        for comp in (orig, *orig.parents):
+            if comp.is_symlink() or (comp.exists() and getattr(comp.lstat(), "st_file_attributes", 0) & 0x400):
+                raise Error("PATH_ESCAPE", "symlink/reparse paths are not supported", 2)
+        return orig.resolve(strict=must_exist)
+
+    base = checked(baseline_dir, True)
+    cand = checked(candidate_dir, True)
+    out = checked(output_dir, False)
+    if base == cand:
+        raise Error("INVALID_REQUEST", "baseline and candidate run directories must differ", 2)
+    for src in (base, cand):
+        if out == src or out.is_relative_to(src) or src.is_relative_to(out):
+            raise Error("PATH_ESCAPE", "compare output must be separate from baseline and candidate runs", 2)
+    if out.exists():
+        raise Error("OUTPUT_CONFLICT", "compare output directory already exists; use a new directory")
+
+    base_ctx = load(base / "context.json")
+    cand_ctx = load(cand / "context.json")
+    base_inv = load(base / "inventory.json")
+    cand_inv = load(cand / "inventory.json")
+    base_res = load(base / "result.json") if (base / "result.json").exists() else None
+    cand_res = load(cand / "result.json") if (cand / "result.json").exists() else None
+
+    comp = compare_runs(
+        base, cand,
+        base_ctx=base_ctx, cand_ctx=cand_ctx,
+        base_inv=base_inv, cand_inv=cand_inv,
+        base_res=base_res, cand_res=cand_res,
+    )
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with locked(out):
+        rep = render_compare_report(comp)
+        rtmp = out / ".report.tmp"
+        rtmp.write_text(rep, encoding="utf-8"); os.replace(rtmp, out / "report.md")
+        summ = render_compare_summary(comp)
+        stmp = out / ".summary.tmp"
+        stmp.write_text(summ, encoding="utf-8"); os.replace(stmp, out / "summary.md")
+        comp["artifacts"] = {
+            "report.md": hashlib.sha256((out / "report.md").read_bytes()).hexdigest(),
+            "summary.md": hashlib.sha256((out / "summary.md").read_bytes()).hexdigest(),
+        }
+        save(out / "result.json", comp)
+    return comp, out
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -799,6 +950,7 @@ def parser():
     t = sub.add_parser("topic"); t.add_argument("--run-dir", required=True); t.add_argument("--name", choices=TOPICS, required=True)
     v = sub.add_parser("validate-topic"); v.add_argument("--run-dir", required=True); v.add_argument("--result", required=True)
     cr = sub.add_parser("correlate"); cr.add_argument("--run-dir", required=True); cr.add_argument("--rank"); cr.add_argument("--min-gap-ms", type=float, default=1.0); cr.add_argument("--top-gaps", type=int, default=10); cr.add_argument("--max-calls", type=int, default=50); cr.add_argument("--output")
+    cp = sub.add_parser("compare"); cp.add_argument("--baseline", required=True); cp.add_argument("--candidate", required=True); cp.add_argument("--output", required=True)
     f = sub.add_parser("finalize"); f.add_argument("--run-dir", required=True)
     return p
 
@@ -842,6 +994,12 @@ def main(argv=None):
             print(json.dumps({"status": "correlation_ready", "rank_key": corr["rank_key"], "backend": corr["backend"],
                               "gaps_found": len(corr.get("device_gaps") or []), "correlation_path": str(dest)}))
             return 0
+        elif args.command == "compare":
+            result, out_dir = run_compare(args.baseline, args.candidate, args.output)
+            print(json.dumps({"status": result["execution_status"], "analysis_quality": result["analysis_quality"],
+                              "result_path": str(out_dir / "result.json"), "report_path": str(out_dir / "report.md"),
+                              "summary_path": str(out_dir / "summary.md")}))
+            return 2 if result["analysis_quality"] == "unusable" else 0
         else: result = finalize(Path(args.run_dir).resolve())
         out_dir = run if "run" in locals() else Path(args.run_dir).resolve()
         print(json.dumps({"status":result["execution_status"],"analysis_quality":result["analysis_quality"],

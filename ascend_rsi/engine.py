@@ -221,11 +221,14 @@ def _is_inventory_only_file(path: Path, size_bytes: int) -> bool:
     suffix = path.suffix.lower()
     stem = path.stem.lower()
     if suffix == ".json":
-        if stem in ("communication", "communication_matrix", "profiler_metadata") or stem.startswith("profiler_info_"):
-            return size_bytes > 32 * 1024 * 1024
+        if stem in ("communication", "communication_matrix", "profiler_metadata", "cluster_communication") or stem.startswith("profiler_info_"):
+            return size_bytes > 64 * 1024 * 1024
         return True
     if suffix == ".csv":
-        if not any(stem.startswith(p) for p in ("kernel_details", "op_summary", "op_statistic", "step_trace", "api_statistic", "hccl_statistic")):
+        if not any(stem.startswith(p) for p in (
+            "kernel_details", "op_summary", "op_statistic", "step_trace", "api_statistic", "hccl_statistic",
+            "memory_record", "operator_memory", "npu_module_mem", "cluster_step_trace_time",
+        )):
             return True
     return False
 
@@ -464,6 +467,8 @@ def _ancillary_json(source):
             "schedule": common.get("schedule"), "profiler_level": exp.get("_profiler_level"),
             "aic_metrics": exp.get("_aic_metrics"), "export_type": exp.get("_export_type"),
             "with_stack": common.get("with_stack"), "record_shapes": common.get("record_shapes"),
+            "profile_memory": common.get("profile_memory"),
+            "start_info": data.get("start_info"), "end_info": data.get("end_info"),
         })
     if stem == "communication":
         by_op_type = {}
@@ -674,14 +679,27 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
         # Parse even shadowed recognized CSVs, boundedly, to validate and inventory
         # their own rank evidence before deciding whether they may contribute.
         csv_candidates = []
+        from .comm_detail import parse_cluster_output, parse_group_mapping, parse_sqlite_hccl
+        from .memory import parse_memory_csv, parse_sqlite_memory
         # Prefer ASCEND_PROFILER_OUTPUT over PROF_*/analyze or mindstudio_profiler_output for ancillary files.
         ordered_sources = sorted(sources, key=lambda s: ("ascend_profiler_output" not in s["relative_locator"].lower(), s["path"]))
         for source in ordered_sources:
             fmt = source["format"]
             if fmt == "sqlite":
                 parsed, aggregated, limitations = _database(source, budget)
+                for mkind, mval in parse_sqlite_memory(source, max_rows=bounds["max_rows"]):
+                    akey = (mkind, source["capture_id"], source["rank_key"])
+                    if akey not in ancillary_seen:
+                        ancillary_seen.add(akey)
+                        ancillary.setdefault(mkind, []).append(mval)
+                hccl_db = parse_sqlite_hccl(source, max_rows=bounds["max_rows"])
+                if hccl_db is not None:
+                    akey = ("sqlite_hccl", source["capture_id"], source["rank_key"])
+                    if akey not in ancillary_seen:
+                        ancillary_seen.add(akey)
+                        ancillary.setdefault("sqlite_hccl", []).append(hccl_db)
             elif fmt == "csv":
-                anc = _ancillary_csv(source, budget)
+                anc = _ancillary_csv(source, budget) or parse_memory_csv(source, max_rows=bounds["max_rows"]) or parse_cluster_output(source, max_rows=bounds["max_rows"])
                 if anc is not None:
                     akind, aval = anc
                     akey = (akind, source["capture_id"], source["rank_key"])
@@ -695,6 +713,12 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
                 parsed, aggregated, limitations = _csv(source, budget)
             elif fmt == "json":
                 anc = _ancillary_json(source)
+                if anc is None and Path(source["path"]).stem.lower() == "profiler_metadata":
+                    gm = parse_group_mapping(source)
+                    if gm is not None:
+                        anc = ("group_mapping", gm)
+                if anc is None:
+                    anc = parse_cluster_output(source, max_rows=bounds["max_rows"])
                 if anc is not None:
                     akind, aval = anc
                     akey = (akind, source["capture_id"], source["rank_key"])
@@ -751,7 +775,16 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
             events.extend(parsed)
             aggregate.extend(aggregated)
         rank_keys = sorted({e["rank_key"] for e in events} | {r["rank_key"] for r in aggregate})
-        comm_anc_ranks = {x["rank_key"] for x in ancillary.get("communication", [])} | {x["rank_key"] for x in ancillary.get("hccl_statistic", [])}
+        comm_anc_ranks = (
+            {x["rank_key"] for x in ancillary.get("communication", [])}
+            | {x["rank_key"] for x in ancillary.get("hccl_statistic", [])}
+            | {x["rank_key"] for x in ancillary.get("sqlite_hccl", [])}
+        )
+        mem_anc_ranks = (
+            {x["rank_key"] for x in ancillary.get("memory_record", [])}
+            | {x["rank_key"] for x in ancillary.get("operator_memory", [])}
+            | {x["rank_key"] for x in ancillary.get("npu_module_mem", [])}
+        )
         ranks = []
         by_rank = {}
         for key in rank_keys:
@@ -759,16 +792,23 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
             node, rank = key.split(":", 1)
             steps = sorted({e["step"] for e in rank_events if e.get("step") not in (None, "", "unknown")})
             has_timeline = any(e["activity"] == "device" for e in rank_events)
-            has_comm = has_timeline and key in comm_anc_ranks and any(e.get("kind") == "communication" for e in rank_events)
+            has_comm = has_timeline and key in comm_anc_ranks and (
+                any(e.get("kind") == "communication" for e in rank_events) or any(x["rank_key"] == key for x in ancillary.get("sqlite_hccl", []))
+            )
             has_pmu = any("pmu" in e and any(k.endswith("_ratio") or k == "cube_utilization" for k in e["pmu"]) for e in rank_events)
+            has_mem = key in mem_anc_ranks
             ranks.append({"rank_key": key, "node_id": node, "rank_id": rank,
                           "event_count": len(rank_events), "steps": steps})
             by_rank[key] = {"device_timeline": has_timeline,
-                            "communication": has_comm, "clock_alignment": False, "pmu": has_pmu}
+                            "communication": has_comm, "clock_alignment": False, "pmu": has_pmu, "memory": has_mem}
         all_comm = bool(by_rank) and all(r["communication"] for r in by_rank.values())
+        has_any_mem = bool(mem_anc_ranks)
         capabilities = {"device_timeline": any(r["device_timeline"] for r in by_rank.values()),
                         "communication": all_comm, "clock_alignment": False,
                         "pmu": any(r["pmu"] for r in by_rank.values()),
+                        "memory": has_any_mem,
+                        "group_mapping": bool(ancillary.get("group_mapping")),
+                        "cluster_summary": bool(ancillary.get("cluster_step_trace") or ancillary.get("cluster_communication")),
                         "by_rank": by_rank, "aggregate_hotspots": bool(aggregate)}
         notes.append("No cross-rank clock alignment is established")
         if not all_comm:

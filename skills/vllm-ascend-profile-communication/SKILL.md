@@ -15,7 +15,7 @@ P 从显式根或当前 Skill 真实位置向上最多四层 manifest 解析并�
 
 ## 等待优先流程
 
-1. 调 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name communication`，只读公共 Observation，保持冻结 scope/窗口。
+1. 调 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name communication`，只读公共 Observation，保持冻结 scope/窗口；引擎已内置 SQLite `COMMUNICATION_OP`/`COMMUNICATION_TASK_INFO`（Notify Wait vs SDMA/RDMA）、`profiler_metadata.json` 并行通信域映射、`cluster_analysis_output` 集群汇总及同机单调时钟起跑偏移估算（跨机时钟仍严格保持未对齐）。
 2. 核对 `(node,rank)`、group hash→实际组映射、local/global Rank、PP/DP/TP/EP 角色、workload/Shape、逻辑 Step 与同 collective 实例。缺期望 Rank 不宣称全局完整。
 3. 先建组+算子总览与组+链路总览，按影响选择少量**具体实例**并记录理由，聚合 Total 行不可当单个 op。
 4. 每实例先判 `wait-caused / real-transfer-slow-suspected / insufficient-evidence`。优先现有 wait/Notify Wait；跨 Rank 入场 skew/绝对先后必须可信公共时钟与误差。无映射只比本地耗时，不各 Rank 归零伪对齐。

@@ -13,7 +13,15 @@
     "vllm-ascend-profile-communication",
     "vllm-ascend-profile-schedule"
   ],
-  "contracts": ["va-profile-request/1.0", "va-profile-context/1.0", "va-profile-observation/1.0", "va-profile-topic-result/1.0", "va-profile-result/1.0"],
+  "contracts": [
+    "va-profile-request/1.0",
+    "va-profile-context/1.0",
+    "va-profile-observation/1.0",
+    "va-profile-topic-result/1.0",
+    "va-profile-correlation/1.0",
+    "va-profile-compare/1.0",
+    "va-profile-result/1.0"
+  ],
   "side_effects": "new output directory only; no network, NPU, capture or serving",
   "shared_assets_required": true
 }

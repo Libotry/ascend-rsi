@@ -111,6 +111,17 @@ def main():
                 + (f" (+{len(missing_pairs) - 16} more)" if len(missing_pairs) > 16 else "")
             )
     summary = summarize(events, windows=windows, top_n=spec.get("top_n", 20), capabilities=bundle.get("capabilities")) if kind else None
+    from .clock_phase import analyze_same_node_clocks, infer_phase_hints
+    anc = bundle.setdefault("ancillary", {})
+    if anc.get("profiler_info"):
+        clock_info = analyze_same_node_clocks(anc["profiler_info"], (summary or {}).get("rows"))
+        anc["clock_alignment"] = clock_info
+        if clock_info["clock_alignment_scope"] == "same_node_verified":
+            bundle.setdefault("capabilities", {})["clock_alignment"] = "same_node_verified"
+    if summary and summary.get("hotspots"):
+        anc["phase_hint"] = infer_phase_hints(summary["hotspots"])
+    if not anc:
+        bundle.pop("ancillary", None)
     # Event rows remain local evidence; do not return the entire trace to the host.
     bundle["event_count"] = len(events)
     bundle["event_samples"] = events[:20]
