@@ -1,6 +1,6 @@
-# 通信与同角色 Rank 专题 SOP（离线改写）
+# 通信与同角色 Rank 专题 SOP（离线）
 
-**来源与修改声明**：改写 msagent 的 [communication](<../../third_party/msagent/skills/profiler/ascend-communication-analysis/SKILL.md>)（Goal、Collection Level Rules、Concepts、Workflow、Wait Diagnosis、Output Contract）与 [fast/slow Rank](<../../third_party/msagent/skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md>)（§2–3）。原贡献版权 Huawei Technologies Co., Ltd.，许可 [MulanPSL-2.0](<../../third_party/msagent/LICENSE>)。保留“等待先于传输”、通信域映射、宏观/微观互证，移除强制跑全模式、远端工具和硬件查询，弱化上游单指标定性。指纹见[溯源表](<upstream-provenance.md>)。
+本规程要求等待分析先于传输分析，核对通信域映射并以宏观/微观证据互证；不强制运行全部模式、不调用远端工具或查询硬件，不凭单指标判根因。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 ## 1. 先限定可比对象
 
@@ -25,7 +25,7 @@ level0 中的小任务名称/Notify Wait 时长可保留，但 size/link/src/dst
 - `real-transfer-slow-suspected`：等待被合理排除且 payload/传输字段足够，才进入下一门。
 - `insufficient-evidence`：缺 clock/同实例映射/wait，不以 duration skew 猜等待根因。
 
-早进入且耗时长可能是在等别人，不自动是慢卡；晚进入且通信短也不自动是快卡。上游“Free>10%即CPU慢卡”在本包仅为调查线索，必须 schedule 链支持。
+早进入且耗时长可能是在等别人，不自动是慢卡；晚进入且通信短也不自动是快卡。Free>10% 等阈值只能触发调查；确认 CPU 下发问题必须有 schedule 链支持。
 
 ## 4. 传输门禁（仅非等待案例）
 

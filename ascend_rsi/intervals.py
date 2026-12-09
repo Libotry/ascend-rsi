@@ -1,8 +1,8 @@
-"""Small integer-interval primitives, not a replacement for MindIE accounting.
+"""Small integer-interval primitives and an independent Type-7 distribution.
 
 merge_intervals, union_length and subtract_length are copied from:
 https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/mindie_profiler/accounting.py
-The independent Type-7 projection below is NOT MindIE's percentile function.
+Type-7 distribution is implemented independently in this package.
 
 MIT License
 Copyright (c) 2026 vllm-ascend-workspace

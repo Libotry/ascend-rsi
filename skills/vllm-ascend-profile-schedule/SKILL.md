@@ -7,7 +7,7 @@ description: 只读分析既有 vLLM-Ascend profiling 的全流未覆盖区间�
 
 ## 独立装配与边界
 
-先显式读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[统一指标](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)与[调度 SOP](<../../shared/references/schedule-playbook.md>)。实际改写 msagent 的全流 Free 检查、dispatch geometry、同类 API 比较与根因桶；MulanPSL-2.0 指纹及动作裁剪见[溯源表](<../../shared/references/upstream-provenance.md>)。
+先显式读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[统一指标](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)与[调度 SOP](<../../shared/references/schedule-playbook.md>)。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 默认输入只读。只分析已有本地产物；不采集、SSH、安装、NPU、服务启停、改码、benchmark/绑核。读取事实前确认受控离线宿主；provider 未知只提供独立终端 facts-only，不把敏感工具结果交模型。云 LLM 消费最小脱敏摘要须事先明确授权指定 provider/字段/范围，原始数据不传；CLI 离线不表示宿主全链路无出站。
 

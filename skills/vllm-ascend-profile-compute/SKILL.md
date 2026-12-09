@@ -7,7 +7,7 @@ description: 只读分析既有 vLLM-Ascend profiling 的计算热点、Shape/dt
 
 ## 独立装配与边界
 
-必须显式读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[指标约定](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)和[计算 SOP](<../../shared/references/compute-playbook.md>)。SOP 实际改写 msagent 四阶段计算规程/降级与 advisor 交叉检查，许可 MulanPSL-2.0；[溯源表](<../../shared/references/upstream-provenance.md>)记录固定指纹与修改。
+必须显式读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[指标约定](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)和[计算 SOP](<../../shared/references/compute-playbook.md>)。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 默认只读本地既有导出，不采集、SSH、安装、NPU、服务启停、改码、benchmark。数据消费前确认受控离线宿主；未知 provider 不读事实，转独立终端 facts-only。云 LLM 消费摘要需事先显式授权指定 provider/字段/范围；不上传原始数据。CLI 本地离线不等于宿主全链路无出站。
 

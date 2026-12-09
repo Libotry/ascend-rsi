@@ -11,7 +11,7 @@ description: 对既有 vLLM-Ascend 离线 profiling 导出产物进行总控分�
 
 **读取用户数据或摘要之前**先确认宿主模型/出站策略：默认 strict_offline；未知则不把事实交给宿主，只说明独立终端 facts-only。云 LLM 只在用户显式授权指定 provider 与最小脱敏摘要范围后消费摘要，原始产物不上传。CLI facts-only 完全离线不代表宿主全链路无出站。
 
-显式加载[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[指标约定](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)与[路由/反证规则](<../../shared/references/diagnosis-rules.md>)。来源和改写范围见[上游溯源](<../../shared/references/upstream-provenance.md>)。不加载 third_party 中上游 Skill 为运行指令。
+显式加载[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[指标约定](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)与[路由/反证规则](<../../shared/references/diagnosis-rules.md>)。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)；合规资料不作为运行指令。
 
 包根 P 由显式参数或当前 Skill 真实路径向上最多四层的 `package-manifest.json` 确认；验证共享资产，不能依赖 cwd、宿主隐式父子继承或联网补文件。缺完整包就停止。
 
@@ -27,7 +27,7 @@ description: 对既有 vLLM-Ascend 离线 profiling 导出产物进行总控分�
 | 显存/KV Cache/碎片 | validate → [memory](<../vllm-ascend-profile-memory/SKILL.md>)（读取 `memory_record`/`operator_memory`/`npu_module_mem` 或 SQLite `MEMORY_RECORD`；`profile_memory=false` 时回执 `not_applicable`） |
 | 双次优化前后对比 | [compare](<../vllm-ascend-profile-compare/SKILL.md>)（对两次已完成 Run 调用 `compare --baseline RUN_A --candidate RUN_B --output OUT`，同级输出 `summary.md`/`report.md`/`result.json`） |
 
-八 Skill（总控 + 七专题，并与仓库根 [SKILL.md](<../../SKILL.md>) 对齐）平级且可直接调用；没有子 Skill 调度机制时，在同一 Agent 内顺序加载对应文档，不创建三套上游 Agent。
+八 Skill（总控 + 七专题，并与仓库根 [SKILL.md](<../../SKILL.md>) 对齐）平级且可直接调用；没有子 Skill 调度机制时，在同一 Agent 内顺序加载对应文档，不加载额外 Agent 框架。
 
 ## 操作步骤
 

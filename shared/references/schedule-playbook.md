@@ -1,6 +1,6 @@
-# 调度/下发专题 SOP（离线改写）
+# 调度/下发专题 SOP（离线）
 
-**来源与修改声明**：提炼 msagent [ascend-schedule-analysis](<../../third_party/msagent/skills/profiler/ascend-schedule-analysis/SKILL.md>) 的 Core Workflow、Evidence Standard、Split Free Time、Interpret Dispatch Geometry、Check Abnormally Slow APIs、Root Cause Buckets、Output Shape。许可 [MulanPSL-2.0](<../../third_party/msagent/LICENSE>)，原贡献版权 Huawei Technologies Co., Ltd.。本包不创建 DB view、不临时 SQL、不采集 ftrace、不执行优化环境变量/绑核/NPU 查询；“Host Bound”降为可反驳的下发饥饿假设。来源指纹见[溯源表](<upstream-provenance.md>)。
+本规程只读分析全流覆盖、下发几何、同类 API 与竞争解释；不创建 DB view、不运行临时 SQL、不采集 ftrace、不改环境变量/绑核或查询 NPU。“Host Bound”仅为可反驳的下发饥饿假设。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 ## 1. 先证明是未覆盖，而非只看一条计算流
 

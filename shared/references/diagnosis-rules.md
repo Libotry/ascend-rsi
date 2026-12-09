@@ -1,6 +1,6 @@
 # 专题路由与反证总表
 
-这是本包重新组织的 SOP，不加载上游总控或执行其 hooks。详细来源/修改见[溯源表](<upstream-provenance.md>)。每个专题都先执行[输入门禁](<input-contract.md>)、[统一计量](<metrics-contract.md>)与[交付检查](<result-contract.md>)。
+本表定义专题选路与反证要求，不加载外部指令或执行 hooks。每个专题都先执行[输入门禁](<input-contract.md>)、[统一计量](<metrics-contract.md>)与[交付检查](<result-contract.md>)。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 | 用户问题 | 显式路由 | 最小证据与停止规则 |
 |---|---|---|
@@ -12,7 +12,7 @@
 | 显存峰值/KV Cache/碎片 | validate → memory | `profile_memory=false` 或无显存表回执 `not_applicable`/`insufficient_data`；单步未释放不直接判泄漏 |
 | 优化前后双次对比 | compare | 仅消费两次已定稿 Run；`window_selection`/Rank 集合不一致必须显著标注不可比风险 |
 
-仓库根 [SKILL.md](<../../SKILL.md>) 与 `skills/` 下八个 Skill 平级注册；直接调用专题不强制经过总控，也不必运行全部专题。宿主没有 Skill 调用机制时依次加载对应文档，在同一 Agent 内串行执行同样规程；不依赖父子继承、并行子 Agent 或三套完整包。
+仓库根 [SKILL.md](<../../SKILL.md>) 与 `skills/` 下八个 Skill 平级注册；直接调用专题不强制经过总控，也不必运行全部专题。宿主没有 Skill 调用机制时依次加载对应文档，在同一 Agent 内串行执行同样规程；不依赖父子权限继承、并行子 Agent 或额外框架。
 
 ## 检查与反证
 

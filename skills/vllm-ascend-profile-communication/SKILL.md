@@ -7,7 +7,7 @@ description: 对既有 vLLM-Ascend profiling 进行 HCCL/collective 通信、等
 
 ## 独立装配与安全
 
-显式读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[指标约定](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)与[通信/Rank SOP](<../../shared/references/communication-playbook.md>)。实际提炼 msagent communication 的等待门禁/域映射与 fast-slow Rank 宏微观互证；MulanPSL-2.0 固定指纹与修改见[溯源表](<../../shared/references/upstream-provenance.md>)。
+显式读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[指标约定](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)与[通信/Rank SOP](<../../shared/references/communication-playbook.md>)。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 默认输入只读，仅本地已有导出；禁止采集、SSH、安装、NPU/网络探测、服务启停、改码、benchmark。读取之前先确认受控离线宿主；provider 未知不把事实回传模型，只给独立终端 facts-only 路径。云 LLM 需事先显式授权指定 provider/允许字段/范围的最小脱敏摘要，原始产物不传。CLI 离线不等于全链路无出站。
 
@@ -25,6 +25,6 @@ P 从显式根或当前 Skill 真实位置向上最多四层 manifest 解析并�
 
 ## 补证与交付
 
-入场迟延可最多一次向[compute](<../vllm-ascend-profile-compute/SKILL.md>)或[schedule](<../vllm-ascend-profile-schedule/SKILL.md>)二选一请求原范围补证，由[总控](<../vllm-ascend-profile/SKILL.md>)统一控制两跳总预算。缺源/新范围要派生 Run，不自动生成集群 DB、跑上游全部模式或执行 hccn_tool。
+入场迟延可最多一次向[compute](<../vllm-ascend-profile-compute/SKILL.md>)或[schedule](<../vllm-ascend-profile-schedule/SKILL.md>)二选一请求原范围补证，由[总控](<../vllm-ascend-profile/SKILL.md>)统一控制两跳总预算。缺源/新范围要派生 Run，不自动生成集群 DB、运行全部分析模式或执行 hccn_tool。
 
 输出覆盖、组/实例选择、等待门禁、允许的传输分析、反证和缺项。Facts/Findings 分开且数字有 Observation/源定位；草案 validate-topic 再 finalize，在运行目录同级发布 `summary.md`（大白话核心解读）、`report.md` 和 `result.json`，交付三轴状态。不把 success 变成充分分析，不声称已做硬件/NPU/收益验证。

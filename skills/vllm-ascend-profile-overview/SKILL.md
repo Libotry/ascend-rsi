@@ -7,7 +7,7 @@ description: 汇总既有 vLLM-Ascend profiling 的冻结窗口、设备活动�
 
 ## 必须独立加载
 
-先读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[统一指标](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)与[诊断规则](<../../shared/references/diagnosis-rules.md>)。本总览实际改写 MIT profiler 区间计量/变体规程与 MindSpeed 证据化交付；详见[溯源表](<../../shared/references/upstream-provenance.md>)。
+先读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[统一指标](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)与[诊断规则](<../../shared/references/diagnosis-rules.md>)。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 默认只读既有本地产物；不采集、SSH、安装、NPU、服务启停、改码、benchmark。读取数据前确认受控离线宿主；provider 未知不消费事实，转独立终端 facts-only。云 LLM 必须事先显式授权指定 provider 消费最小脱敏摘要，原始数据不上传；CLI 离线不表示宿主全链路无出站。
 

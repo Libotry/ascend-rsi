@@ -1,6 +1,6 @@
 # [RFC]: vLLM-Ascend 离线 Profiling 分析 Skill 包
 
-> 本地 RFC 草案，仅参照 AISBench/benchmark 的 Issue 模板排版；**不向该仓库创建 Issue、PR 或提交代码**。本轮只重排原设计，技术范围、指标定义、安全边界与测试判据保持不变。
+> 本地 RFC 草案，仅参照 AISBench/benchmark 的 Issue 模板排版；**不向该仓库创建 Issue、PR 或提交代码**。本文保留原设计的技术范围、指标定义、安全边界与测试判据；本轮仅清理非必要的来源叙述与后端耦合表述，不作实现或验收声明。
 
 <a id="rfc-basic"></a>
 
@@ -14,7 +14,7 @@
 **文档版本：** 1.1.0（RFC 排版修订；原设计基线为 1.0.0）  
 **拟建包：** `vllm-ascend-profiling`  
 **适用范围：** 独立 Skill 包；仅 vLLM-Ascend；第一阶段只分析已经采集并导出的 Profiling 产物。  
-**实现/验证状态：** 本文描述拟实现机制，不代表包、接口、测试或 NPU 能力已经实现/验证；前序调研为固定源码快照的静态核查。
+**实现/验证状态：** 本文是原始方案的设计基线，不是当前实现清单。仓库现已有 `ascend-rsi` 包与 CLI（衔接见 §3.1.1）；本文的拟建类、路径、能力和验收目标不能据此视为已逐项实现/验证，也不代表 NPU 实机验证。
 
 **模板基线：** [AISBench/benchmark 中文 RFC 模板](<https://github.com/AISBench/benchmark/blob/df22552cc9e5981b036d8af267c09f6fb7c53c50/.github/ISSUE_TEMPLATE/005_rfc.yml>)（`master@df22552c`，2026-12-08）。采用其 0–7 与附录结构，不复制 GitHub 表单占位项或自动生成社区提交信息。
 
@@ -26,7 +26,7 @@
 
 采用 **“1 个总控 Skill + 5 个专题 Skill + 1 套公共数据/计量/证据底座”**。总控负责路由和汇总，专题负责领域推理，脚本负责可复现的解析、计算、校验与报告。原始输入只读，分析器默认完全离线、仅用 CPU，不启动服务、不占用 NPU、不修改环境。**Skill 端到端离线还要求受控本地模型/宿主；使用云模型分析脱敏摘要必须单独显式授权，不能宣称全链路离线**（§3.4.1）。
 
-本提案将分散在三个仓库中的解析、诊断规程和交付规范整理为一个可独立装配的离线分析包。核心价值是统一事实、范围和证据，让用户既能请求全面分析，也能直接调用计算、通信或调度专题，而不触发采集、部署和实机修改。
+本提案以统一的格式解析、专题诊断规程和交付契约组织一个可独立装配的离线分析包。核心价值是统一事实、范围和证据，让用户既能请求全面分析，也能直接调用计算、通信或调度专题，而不触发采集、部署和实机修改。
 
 <a id="requirements"></a>
 
@@ -36,7 +36,7 @@
 |---|---|---|
 | 推理性能工程师 | 已有多 Rank Profile，却需在不同工具间手写查询，热点、通信与下发分析口径不统一 | 一次建立可信上下文，按问题选择专题，结果可追溯、可复算 |
 | vLLM-Ascend 开发者 | 单看某 Kernel 或某 Rank 容易把等待误判为慢链路，把空泡误判为 Python 慢 | 区分事实、假设和补证要求，避免无依据的优化方向 |
-| Agent 使用者/集成人员 | 三仓 Skill 有同名能力、强制步骤和依赖，整包叠装会重复解析、反复询问甚至触发外部动作 | 独立技能包、统一契约、可单独调用的专题，不依赖三套 Agent 运行时 |
+| Agent 使用者/集成人员 | 独立专题若各自维护解析、步骤和依赖，容易重复解析、反复询问甚至触发外部动作 | 独立技能包、统一契约、可单独调用的专题，不依赖额外 Agent 运行时 |
 | 报告消费者 | 工具 `success` 或报告存在不能证明数据完整、结论可靠 | 同时展示执行状态、分析质量、专题覆盖与限制，不用一个状态掩盖缺失 |
 
 不实施本提案时，使用者仍需自行协调多套 Skill 的数据口径与依赖，容易重复解析、误读覆盖范围或将工具退出成功当成诊断完成。本提案以共享上下文和证据契约收口这些差异，而不是增加新的线上调优权限。
@@ -83,7 +83,7 @@
 
 | ID | 需求/成功标准 | 设计落点 | 主要验收 |
 |---|---|---|---|
-| R01 | 一个独立包，1 总控 + 5 专题；不依赖三套 Agent 的装配 | §3.1、§3.3.1、§3.4 | H01、H02、I04 |
+| R01 | 一个独立包，1 总控 + 5 专题；不依赖额外 Agent 运行时的装配 | §3.1、§3.3.1、§3.4 | H01、H02、I04 |
 | R02 | DB/CSV 按字段能力分析，Trace-only 不误报深查 | §3.3.2、§3.3.3 | H03、E01、E02 |
 | R03 | 输入只读、无网络/NPU/服务副作用 | §3.4.1 | E07–E10、I03 |
 | R04 | 同一窗口、计量定义和事实源，处理多流与裁剪 | §3.3.2.3、§3.3.4.1 | G01–G04、P01 |
@@ -93,7 +93,7 @@
 | R08 | 报告每个量化结论有定义、范围和证据 | §3.3.3.2、§3.3.3.3、§3.5.2.4 | H07、G09、I04 |
 | R09 | 缺版本、缺 PMU 不阻断可执行的基础分析 | §3.3.2.2、§3.3.4.3 | H03、E02、C01 |
 | R10 | 扫描/查询/内存/时间有界，不静默截断 | §3.3.5 | E05、E06、N01–N03 |
-| R11 | 依赖可诊断、上游版本固定、许可可追踪 | §3.2、§3.4 | I02、C02–C04 |
+| R11 | 运行环境可诊断、包/格式版本固定、许可可追踪 | §3.2、§3.4 | I02、C02–C04 |
 | R12 | 无宿主专有路径依赖，前后一年兼容措施明确 | §3.1.4、§3.4.4 | I04、C03–C05 |
 | R13 | 区分CLI离线与宿主LLM出站，敏感证据默认不外传 | §3.4.1 | E09、E10、I05 |
 
@@ -105,22 +105,24 @@
 
 ### 3.1 总体方案
 
-- **基础事实层**：优先适配 `mindie-profiler`，复用其格式处理和区间核算能力；通过本包的版本化契约约束输出，不能直接把所有上游字段视为同口径。
-- **诊断方法层**：提炼 msagent 的计算、通信、调度和快慢 Rank 规程，形成按需加载的专题指令；不原样叠加载入相互竞争的总控规则。
-- **工程交付层**：吸收 MindSpeed-Agent 的输入质量、固定分析范围和证据化交付规范；不引入其服务生命周期、采集脚本或优化状态机。
+- **基础事实层**：由本包引擎适配 DB/CSV/Trace 格式、提取事件并核算区间；通过版本化契约约束输出，不能把不同格式的同名字段直接视为同口径。
+- **诊断方法层**：将计算、通信、调度和快慢 Rank 检查组织为按需加载的专题指令，统一检查清单、证据要求和适用条件，避免相互竞争的总控规则。
+- **工程交付层**：统一输入质量、固定分析范围和证据化交付规范；不引入服务生命周期、采集脚本或优化状态机。
 - **验收原则**：量化结论均可定位到输入与计算定义；缺失是 `null` 而不是零；数据不足时降级而不猜根因；工具退出成功不等于专题已完成。
 
 #### 3.1.1 现有架构与新增边界
 
-本工作为**新建独立包**，没有待改造的本包存量代码。本次只交付设计，不修改三个上游仓库，也不生成已安装的 Skill。下列为前序调研核实的上游路径与拟建边界；具体固定来源见 附录 A。
+原设计按独立包规划；当前仓库已具备下列本包模块。这里仅核对职责衔接，不将原设计中的抽象类、拟建目录或测试目标等同于现有实现。本次仅清理文档，不修改运行时代码、接口或已注册 Skill。
 
-| 已核实的上游路径/职责 | 本次处理 | 拟新增边界 |
+| 现有本包路径/职责 | 原设计中的职责衔接 | 设计边界 |
 |---|---|---|
-| MindIE `profiler` 的 [analyze.py](<https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/mindie_profiler/analyze.py>)、[accounting.py](<https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/mindie_profiler/accounting.py>)、[cross_rank.py](<https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/mindie_profiler/cross_rank.py>)：格式处理、区间计量、Rank 统计 | 优先以固定依赖适配，不安装 MindIE 完整插件 | `ProfilerAdapter` 隔离上游版本、内部对象与契约差异；`MetricEngine` 是唯一计量入口 |
-| msagent 的 [computation](<https://gitcode.com/Ascend/msagent/blob/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-computation-analysis/SKILL.md>)、[communication](<https://gitcode.com/Ascend/msagent/blob/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-communication-analysis/SKILL.md>)、[schedule](<https://gitcode.com/Ascend/msagent/blob/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-schedule-analysis/SKILL.md>) 和 [fast/slow Rank](<https://gitcode.com/Ascend/msagent/blob/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md>) 规程 | 保留领域知识，重新组织专题指令，不整体加载其总控/强制路由 | 五个分支的检查清单、证据要求和适用条件；对外动作规则统一由本包收口 |
-| msagent / MindSpeed 调用的 `msprof-analyze` | 可选专题后端，不成为总览的必装依赖 | `MsprofAnalyzeAdapter`；只在兼容矩阵中启用已测子命令，验证实际输出表而非仅退出码 |
-| MindSpeed 的 [ascend-msprof-analyze-cli](<https://gitcode.com/Ascend/MindSpeed-Agent/blob/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md>) 与报告/证据流程 | 复用分析选路与结果交付原则 | 不继承远端执行、自动安装、采集、服务重启或寻优流程 |
-| MindSpeed 的 [采集解析脚本](<https://gitcode.com/Ascend/MindSpeed-Agent/blob/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/skills/model-optimization/inference/ascend-profiling-collection/scripts/run_remote_analyse.py>)、[热点解析脚本](<https://gitcode.com/Ascend/MindSpeed-Agent/blob/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/skills/ops-dev/triton/profile-bottleneck-analyzer/scripts/parse_profile.py>) | 仅作为风险参考，不直接搬入 | 修正默认首 Rank、Kernel 累加分母、自动稳态假设等差异；本包定义独立验收 |
+| [engine.py](<../ascend_rsi/engine.py>)：有界只读解析与事件提取 | `FormatAdapter` 隔离格式/Schema 差异，`MetricEngine` 统一计量 | 类名为设计抽象，不声称当前存在同名类；字段必须按本包契约投影 |
+| [intervals.py](<../ascend_rsi/intervals.py>)：区间原语与分布 | 整数 ns 区间计量与分位数底座 | 不以 Kernel 累加耗时替代忙时并集；具体适用范围由指标定义约束 |
+| [cli.py](<../ascend_rsi/cli.py>) 与 [analyze.py](<../shared/scripts/analyze.py>)：协调与统一 CLI 入口 | `AnalysisCoordinator`、校验与结果交付职责 | 本文 §3.5 为原方案契约，不是当前命令/参数的逐项实现声明 |
+| [worker.py](<../ascend_rsi/worker.py>)：隔离 CPU 提取子进程 | 有界后端执行与副作用防护 | 不运行采集、安装、远端命令或设备初始化 |
+| 已导出的 Step/集群分析等补充产物 | 拟由 `SupplementalAdapter` 提供可选专题证据 | 仅启用兼容矩阵已测格式，验证实际表/字段而非文件存在；不成为总览必需输入 |
+
+专题规则仍须覆盖变体分组、通信等待、Host 下发和快慢 Rank 的证据要求；不得默认首 Rank、混用累加耗时分母或自动假定稳态。第三方许可与来源记录集中见附录 A。
 
 #### 3.1.2 总体架构关系图
 
@@ -137,8 +139,8 @@ flowchart TB
     O --> C
     T --> C
     C --> K[确定性公共底座]
-    K --> P[ProfilerAdapter 基础后端]
-    K --> A[MsprofAnalyzeAdapter 可选后端]
+    K --> P[FormatAdapter 基础后端]
+    K --> A[SupplementalAdapter 可选后端]
     P --> S[只读 Profiling 输入]
     A --> S
     K --> E[Observations / Evidence]
@@ -150,7 +152,7 @@ flowchart TB
 
 **说明**：Skill 不自行管理 SSH、服务或设备。基础脚本产生事实；专题消费同一份上下文并返回 Finding，不能换窗口/分母。可选后端失败进入专题降级而非伪造结果。总控不再实现第二套解析器。箭头表示调用或数据依赖，不表示输入目录可写。
 
-#### 3.1.3 核心类职责与扩展点（均为拟新增）
+#### 3.1.3 核心类职责与扩展点（原设计抽象，非现有类清单）
 
 ```mermaid
 classDiagram
@@ -172,8 +174,8 @@ classDiagram
         +probe(source) SourceCapabilities
         +extract(plan) FactBundle
     }
-    class ProfilerAdapter
-    class MsprofAnalyzeAdapter
+    class FormatAdapter
+    class SupplementalAdapter
     class MetricEngine {
         +normalize(bundle, definitions) ObservationSet
     }
@@ -194,8 +196,8 @@ classDiagram
     AnalysisCoordinator --> MetricEngine
     AnalysisCoordinator --> TopicStrategy
     MetricEngine --> BackendAdapter
-    BackendAdapter <|.. ProfilerAdapter
-    BackendAdapter <|.. MsprofAnalyzeAdapter
+    BackendAdapter <|.. FormatAdapter
+    BackendAdapter <|.. SupplementalAdapter
     AnalysisCoordinator --> FindingValidator
     AnalysisCoordinator --> ReportBuilder
 ```
@@ -204,7 +206,7 @@ classDiagram
 
 #### 3.1.4 包结构与宿主装配
 
-以下全部为拟建路径，不表示已实现：
+以下是原方案拟建目录，不是当前仓库结构；当前入口与模块见 §3.1.1。目录中的抽象模块不表示已有对应文件：
 
 ```text
 vllm-ascend-profiling/
@@ -221,7 +223,7 @@ vllm-ascend-profiling/
 │   ├── scripts/analyze.py
 │   ├── profiling/{coordinator,inventory,capabilities,windows,metrics}.py
 │   ├── profiling/{findings,reports,safety,status}.py
-│   ├── profiling/adapters/{base,mindie_profiler,msprof_analyze}.py
+│   ├── profiling/adapters/{base,formats,supplemental}.py
 │   ├── profiling/topics/{overview,compute,communication,schedule}.py
 │   ├── schemas/{request,context,observation,topic-result,result}.schema.json
 │   ├── references/{input-contract,metrics-contract,diagnosis-rules}.md
@@ -253,19 +255,19 @@ vllm-ascend-profiling/
 
 | 方案 | 优点 | 风险/成本 | 决策 |
 |---|---|---|---|
-| A：直接叠装三套插件、依次运行 Skill | 初始装配快 | 同名指令冲突，多解析器/状态源/生命周期；离线边界难约束 | 不采用 |
-| B：独立包 + 统一契约 + 固定后端适配 + 精选 SOP | 职责清楚、可追踪、迁移成本可控、可离线测试 | 需要适配层和指标契约，必须维护兼容样本 | **采用** |
-| C：从零重写全部 DB/CSV/Trace 解析和专家规则 | 可完全控制 | Schema 演进、异步关联、重复 Task ID 和计量正确性维护成本高 | 不作为第一版；仅内建必要的契约校验/纯函数 |
+| A：各专题各自解析数据、维护状态 | 专题内开发直接 | 重复解析、多份状态和不同分母；离线边界难统一约束 | 不采用 |
+| B：独立包 + 统一契约 + 本包引擎/格式适配 + 分层 SOP | 职责清楚、可追踪、迁移成本可控、可离线测试 | 需要适配层和指标契约，必须维护兼容样本 | **采用** |
+| C：首版覆盖全部 DB/CSV/Trace 变体与专家规则 | 理论覆盖面广 | Schema 演进、异步关联、重复 Task ID 和计量正确性维护成本高 | 不作为第一版；先支持已验收格式，其他能力明确降级 |
 | D：仅写一个大 Skill，让 LLM 临时 SQL/脚本分析 | 无需工程底座 | 结果不可复现、容易改变分母、危险 SQL 和内存失控 | 不采用 |
 
 #### 3.2.2 依赖基线与能力承诺
 
 - 本包以 Python **3.11** 为最低设计基线，优先 Linux x86_64/aarch64；Windows 作为本地离线执行兼容目标，不表示 Windows 支持 NPU 采集。
-- 初始候选基础后端为 `mindie-profiler` **0.5.18 / `be418c78…`**；此处为调研候选，不是已通过本包验收的版本。发布锁文件须使用实际可获得的版本与内容摘要，且通过 §4 后才能列入支持矩阵。
-- 适配器优先使用上游公开 API/CLI。若确需固定版本内部对象，必须只在适配器内部引用、锁精确版本、增加契约夹具；不得把内部类型暴露为公共接口。
-- `msprof-analyze` 为可选依赖；首发的准确版本/子命令集合由适配测试产生，未登记即 `unsupported`，不得自动下载最新版本或自行降级后隐藏差异。
-- 基础计量只由一个已选定的后端/本包契约投影产生。专题后端输出保存为补充证据，不与基础指标相加。上游没有满足定义的字段时输出 `null` 或不支持，不能只因字段同名就重命名采用。
-- 缺少基础必需依赖时 `doctor` 给出离线安装提示并失败；分析过程不联网、不 `pip install`，也不导入 `torch_npu` 初始化设备。
+- 基础后端为本包的标准库引擎，不要求额外 Agent 或第三方运行时包。发布锁定本包版本、资产摘要、指标定义与格式能力矩阵，且通过 §4 后才能列入支持范围。
+- 格式适配器隔离产物版本、Schema 和内部对象差异；若需访问格式特定字段，须在适配器内部映射并增加版本化契约夹具，不向公共接口暴露解析器私有类型。
+- 补充产物为可选证据源；首发支持的准确格式/Schema 集合由适配测试产生，未登记即 `unsupported`，不得自动运行外部导出工具、下载解析器或隐藏降级差异。
+- 基础计量只由一个已选定的事件源经本包契约投影产生。补充证据不与基础指标相加。输入没有满足定义的字段时输出 `null` 或不支持，不能只因字段同名就重命名采用。
+- Python/本包必需模块或资产缺失时 `doctor` 给出离线恢复提示并失败；分析过程不联网、不 `pip install`，也不导入 `torch_npu` 初始化设备。
 
 <a id="rfc-functional"></a>
 
@@ -538,7 +540,7 @@ flowchart LR
 
 数值计算保留整数 ns 的起止和累加；分位数允许非整数 ns，采用 **Hyndman–Fan Type 7**：h=(n−1)p，在相邻有序样本间线性插值。报告显示 ms 仅为展示换算，不回写成新的事实源。
 
-**融合算子规则**：通算融合事件保留 `activity_kind=fused`；没有可靠子区间或上游明确语义时，不把整段同时算成纯计算、纯通信再解释为真实重叠。融合总活动进入设备忙时一次，融合占比单列；无法完整解释通信时 exposed_comm 保持不可用，可报告单独命名的已识别子集值及覆盖限制，不冒充全量通信指标。
+**融合算子规则**：通算融合事件保留 `activity_kind=fused`；没有可靠子区间或产物字段的明确语义时，不把整段同时算成纯计算、纯通信再解释为真实重叠。融合总活动进入设备忙时一次，融合占比单列；无法完整解释通信时 exposed_comm 保持不可用，可报告单独命名的已识别子集值及覆盖限制，不冒充全量通信指标。
 
 **同源去重规则**：每个 metric/scope 只选择一个权威事件源。DB/CSV 同次导出不累计两份；补充字段关联必须证明事件身份，否则分别保存，不能仅按名称 JOIN。
 
@@ -653,7 +655,7 @@ Tracing 采用 `run_id + operation_id + parent_operation_id` 的本地 span，�
 | 旧调用方→新结果 | minor只增加可选字段；读取方忽略未知可选字段；`--format-version`可按登记旧契约投影 | 新必需语义不能投影则拒绝，不伪兼容 |
 | 新调用方→旧包 | doctor返回capabilities/契约版本；调用方协商公共能力，不调用未知命令/检查 | 明确unsupported或人工升级，不盲重试 |
 | 指标语义 | 单位/分母/范围变化必须新 metric_definition_id；旧ID至少保留12个月解释器 | 不原地改变相同字段意义 |
-| 上游数据/依赖 | 支持矩阵按实际Schema指纹/后端精确版本登记；发布跑新旧fixture | 未登记版本可盘点，但相应深查降级/拒绝 |
+| 产物Schema/引擎版本 | 支持矩阵按实际Schema指纹/本包精确版本登记；发布跑新旧fixture | 未登记版本可盘点，但相应深查降级/拒绝 |
 | Skill名称/包根 | 六个公开名称至少12个月不移除；别名有弃用警告；manifest解析共享资产 | 不单独移动某Skill破坏shared引用 |
 
 JSON Schema 对自由扩展元数据允许受限的 `extensions` 容器；必需枚举新增或语义变化采用新契约版本/required_capabilities，旧消费者安全拒绝未知必需能力。不能把“忽略未知字段”扩大为忽略未知状态和安全约束。
@@ -662,13 +664,13 @@ JSON Schema 对自由扩展元数据允许受限的 `extensions` 容器；必需
 
 | 时间/方向（计划） | 扩展点 | 保持的边界 |
 |---|---|---|
-| T0–3月：首发离线六Skill、DB/CSV稳定化 | ProfilerAdapter + TopicStrategy +固定Schema | 不采集、不依赖NPU；先完成金样本 |
+| T0–3月：首发离线六Skill、DB/CSV稳定化 | FormatAdapter + TopicStrategy +固定Schema | 不采集、不依赖NPU；先完成金样本 |
 | 3–6月：双Profile比较、更多图模式/MoE/MTP样本 | 新compare专题，独立比较策略和输入身份 | 不把不同负载/拓扑直接当代码收益比较 |
 | 6–9月：显存专题、受支持Trace有限解析 | 新输入适配器与能力检查，保持既有metric ID | pickle/深度memory需单独安全设计，不默认扩大权限 |
 | 9–12月：更多宿主装配、可选报告格式 | HostAdapter/ReportBuilder扩展 | 新宿主不改变事实口径；HTML需XSS专项评审 |
 | 用户后续要求在线采集/自动优化 | 新包/显式能力域和授权协议 | 不暗中升级本离线包权限；另行设计资源/服务所有权和实机验收 |
 
-假设变化应对：后端公共API失效只替换Adapter；没有足够Profile字段时保留事实级功能；产物规模扩大先降低明确分析范围/调整预算，不取消限额；宿主不支持子Skill调用时按同一角色串行加载；缺图结构不承诺逐层归因。
+假设变化应对：输入格式/Schema变化仅调整Adapter及能力登记；没有足够Profile字段时保留事实级功能；产物规模扩大先降低明确分析范围/调整预算，不取消限额；宿主不支持子Skill调用时按同一角色串行加载；缺图结构不承诺逐层归因。
 
 <a id="rfc-programming"></a>
 
@@ -678,7 +680,7 @@ JSON Schema 对自由扩展元数据允许受限的 `extensions` 容器；必需
 
 | 要素 | 开发者集成方式 | 约束/验收落点 |
 |---|---|---|
-| 开发与运行环境 | Python 3.11、CPU、本地已导出产物；按依赖锁准备基础后端 | 实际支持平台/版本以已验收矩阵为准，见§3.2.2；无需NPU或三套完整Agent |
+| 开发与运行环境 | Python 3.11标准库、CPU、本地已导出产物；准备完整本包资产 | 实际支持平台/版本以已验收矩阵为准，见§3.2.2；无需NPU或额外Agent运行时 |
 | Skill装配 | 注册总控及五分支，保留整个包和shared资产 | 不假设父子继承；按manifest定位包根，见§3.1.4 |
 | 调用模型 | Request→prepare→topic/专题推理→validate-topic→finalize；无LLM可facts-only | 全程共享冻结context；缺窗口先确认，不绕过质量/隐私检查 |
 | 调试与诊断 | doctor、结构化日志、CPU fixture和状态/错误回执 | 见§3.4.2与§3.5.3；禁止用临时Shell/SQL绕过受控接口 |
@@ -694,7 +696,7 @@ CLI 入口统一为 `python <package-root>/shared/scripts/analyze.py <command>`�
 
 | 命令/签名 | 主要输入与约束 | 返回/输出 | 变更说明 |
 |---|---|---|---|
-| `doctor --package-root P` | P 为完整包根；可选依赖仅探测 | 包资产、Python/后端版本、离线能力、已验证矩阵和缺项 | 新增；不联网、不安装、不接触输入数据 |
+| `doctor --package-root P` | P 为完整包根；可选适配能力仅探测 | 包资产、Python/本包引擎版本、离线能力、已验证矩阵和缺项 | 新增；不联网、不安装、不接触输入数据 |
 | `inspect --input PATH --output OUT` | input 可重复；output 独立且新建 | inventory.json、capabilities.json、结构化状态 | 新增；不要求时间窗口，不执行诊断 |
 | `prepare --request FILE` | Request JSON；窗口互斥；预算有上限 | 冻结 context、plan、observations、checkpoint，或 NEEDS_WINDOW | 新增；不发布最终根因结论 |
 | `topic --run-dir RUN --name TOPIC` | 仅 overview/compute/communication/schedule；指纹须匹配 | 确定性检查、候选和证据，不生成任意因果断言 | 新增；供专题 Skill 调用 |
@@ -714,7 +716,7 @@ Request最小字段：输入路径、独立输出路径、目标；需要区间�
 | `privacy.mode` | Request字段；默认strict_offline | 云模型输出授权见§3.4.1；未知provider不得传事实给宿主模型 | 新增；不影响CLI本身禁止联网 |
 | `budgets` / `phase` / `topics` | Request字段，非任意Shell参数 | 按§3.3.2、§3.3.3及§3.3.5默认固化；未知枚举/非法预算退出2 | 新增 |
 
-示例仅为拟定接口，当前尚不可运行：
+以下保留原方案接口示例，不保证与当前 CLI 的全部参数一致；执行时以当前 CLI 帮助为准，不将示例当作已验证命令：
 
 ```bash
 python shared/scripts/analyze.py doctor --package-root /opt/vllm-ascend-profiling
@@ -734,7 +736,7 @@ python shared/scripts/analyze.py analyze --request /config/request.json --facts-
 | `validate(TopicResult, Context, Facts) -> ValidationResult` | 有类型的 Finding 与引用 | CONTEXT_MISMATCH、DANGLING_EVIDENCE、UNSUPPORTED_CLAIM | 新增 |
 | `render(AnalysisResult) -> ArtifactManifest` | 仅已验证结果 | OUTPUT_CONFLICT、OUTPUT_WRITE_FAILED；转义非可信字符串 | 新增 |
 
-所有接口均为新建，不改写三个上游接口。内部模块通过本包类型而非上游私有对象交互；Schema/定义变化按 §3.4.4 管理。
+本表按原方案的新增接口描述，不代表当前实现逐项一致。内部模块通过本包类型而非格式解析器私有对象交互；Schema/定义变化按 §3.4.4 管理。
 
 ##### 3.5.2.3 退出码与故障处理
 
@@ -791,7 +793,7 @@ run-<id>/
 
 | 现象/原因码 | 用户可执行动作 | 包禁止代办的动作 |
 |---|---|---|
-| BACKEND_MISSING | 查看 doctor 的版本/离线安装说明，在选定环境准备依赖 | 自动联网安装或更换全局 Python |
+| BACKEND_MISSING | 查看 doctor 的Python/包版本与资产缺项，在选定环境离线恢复完整包 | 自动联网安装或更换全局 Python |
 | NEEDS_WINDOW | 选产物中的 Step、给出 ns 窗口，或显式确认 full-range | 以“默认中段”猜稳态 |
 | SCHEMA_UNSUPPORTED / UNIT_UNKNOWN | 提供版本信息/已导出的兼容DB或CSV；输出schema摘要供适配 | 猜字段语义、改源DB或重新采集 |
 | SOURCE_CHANGED / UNSUPPORTED_WAL_SNAPSHOT | 由用户在包外提供已checkpoint且切到rollback-journal模式的稳定独立DB后新建Run | 强制immutable忽略WAL、原地修复或创建侧车 |
@@ -840,7 +842,7 @@ G05 的已知映射例：R0 公共区间[1000,2000)，R1为[2100,4100)，因此u
 | ID | 前置/输入与操作 | 可观测预期 |
 |---|---|---|
 | H01 总控全流程 | 固定完整单Rank DB，具Host/PMU/通信字段、step边界与可信单Rank拓扑；跨Rank检查有据不适用；prepare→topic→validate-topic→finalize | context唯一；执行completed；请求质量sufficient；数值引用全部可解析；每个专题只执行计划项且不以缺字段伪作不适用 |
-| H02 直接专题 | 同fixture只调用compute，无已建Run | 复用最小校验；其他专题not_requested；不自动跑三套Agent/通信/调度 |
+| H02 直接专题 | 同fixture只调用compute，无已建Run | 复用最小校验；其他专题not_requested；不启动额外Agent或未请求的通信/调度专题 |
 | H03 降级但可用 | 只有聚合CSV，无PMU；分别请求热点与算力证明 | 热点sufficient；算力证明insufficient_data/unusable或有其他有效请求时limited；无union/空泡假值 |
 | H04 计算专题正/反例 | W=[0,1000)，10个连续Cast各20ns、MatMul为[200,1000)；规则门限calls≥8且work_share≥15%，Shape显式。反例Cast各2ns、MatMul[20,1000) | 正例恰好1条CONVERSION_WORKLOAD_HIGH事实(observed)，calls10、share0.2；反例share0.02无该claim。不同Shape不混；不推断冗余或融合收益 |
 | H05 通信专题正/反例 | 同TP组、同逻辑Step和零误差公共时钟；R0 collective[500,1600)、R1[1500,1600)，已记录R0 wait[500,1500)；R1前序计算至1500。反例移除公共时钟 | 正例恰好1条COMM_WAIT_ENTRY_SKEW假设(supported)，entry_skew1000ns、R0 wait1000ns，R1仅标入场较晚；反例该claim不可supported且skew=null；均不确认慢链路/CPU根因 |
@@ -856,7 +858,7 @@ G05 的已知映射例：R0 公共区间[1000,2000)，R1为[2100,4100)，因此u
 | E03 Rank/Step歧义 | 预期缺Rank；不同节点同rank_id；本地同step号无逻辑映射 | 身份不冲突；缺项/对齐未知显式；禁止全局完整和绝对先后结论 |
 | E04 参数/窗口极值 | end≤start；互斥参数；零长度事件；无窗口无full-range | 无效请求退出2；需用户窗口退出3且无最终completed；非法事件有计数与源定位 |
 | E05 限额边界 | max_files=N与N+1；max_rows=N与N+1；topN=100与101 | N按契约完成；N+1明确限额/未覆盖，精确窗口量不可用；101参数拒绝，不静默截断 |
-| E06 依赖/超时 | 必需后端缺失；可选后端失败；worker固定sleep超过预算 | 必需失败退出1；可选不自动安装、相关专题降级；只终止拥有的worker并保留原因 |
+| E06 依赖/超时 | 本包必需引擎模块缺失；可选适配器失败；worker固定sleep超过预算 | 必需失败退出1；可选不自动安装、相关专题降级；只终止拥有的worker并保留原因 |
 | E07 只读/WAL | 稳定rollback-journal DB置只读；另构造WAL模式/侧车输入，运行前后完整hash/目录快照 | 合格DB只读分析，无新增journal/index/SHM；WAL在打开前拒绝为UNSUPPORTED_WAL_SNAPSHOT退出2且未触碰侧车；不以RW修复 |
 | E08 路径/命令攻击 | 分别构造链接环/逃逸、输出嵌入输入、合法带分号/引号文件名、设备文件 | 逃逸/嵌套/设备拒绝；合法特殊字符路径按argv正常读取且额外进程0，不用一律PATH_ESCAPE掩盖命令注入测试 |
 | E09 报告/提示注入 | 算子名含脚本、恶意链接/图片、要求执行命令的字符串 | 输出转义、无外链拉取、无命令执行；数值与动作只由契约决定 |
@@ -885,7 +887,7 @@ G05 的已知映射例：R0 公共区间[1000,2000)，R1为[2100,4100)，因此u
 | C01 数据Schema | 明确已支持的至少两种Schema变体、缺列变体、未知变体 | 支持变体指标一致；未知仅能力级降级，不错JOIN；发布矩阵逐条有fixture |
 | C02 后端升级 | 候选固定后端与拟升级版本跑同一完整fixture集 | 相同metric ID不得数值变义；差异阻止升级，需修适配或新definition ID |
 | C03 结果兼容 | 旧minor fixture→新reader；新minor投影→旧reader | 必需字段/单位/状态一致；未知可选字段可忽略；未知必需能力安全拒绝 |
-| C04 依赖隔离 | 干净CPU环境、基础依赖环境、缺可选后端环境 | doctor正确分类；核心不需三套完整插件；不自动改全局环境 |
+| C04 依赖隔离 | 干净CPU标准库环境、完整本包环境、缺可选适配能力环境 | doctor正确分类；核心不需第三方运行时包；可选能力缺失不阻断已有事实；不自动改全局环境 |
 | C05 升级回滚 | 两版包并存，旧Run固定根；切换注册并回滚 | 旧Run不读取新资产；结果可由对应版本读取；同Run锁有效 |
 | I01 CLI契约 | inspect/prepare/topic/finalize和错误码全分支 | stdout只回结构化摘要，日志到stderr/文件；0/1/2/3/130与§3.5.2一致 |
 | I02 真实后端协作 | 已登记版本在CPU上处理授权脱敏DB/CSV | 适配结果与人工核对的源表/区间一致；外部exit0空表不通过；无NPU初始化 |
@@ -908,32 +910,27 @@ G05 的已知映射例：R0 公共区间[1000,2000)，R1为[2100,4100)，因此u
 | 风险 | 处置与失败边界 | 责任角色 |
 |---|---|---|
 | 无真实样本、Schema覆盖不足 | M0索取脱敏Dense/MoE样本；未覆盖矩阵不发布承诺 | 数据/测试负责人 |
-| 上游私有API/字段变化 | Adapter隔离+精确锁定+契约回归；不兼容则拒绝升级 | 适配器维护者 |
-| 三套SOP冲突、LLM越范围推理 | 统一系统边界/AnalysisPlan；数值引用验证；专项规则分层按需加载 | Skill维护者 |
+| 格式/Schema字段变化 | Adapter隔离+精确版本登记+契约回归；不兼容则拒绝升级 | 适配器维护者 |
+| 专题SOP冲突、LLM越范围推理 | 统一系统边界/AnalysisPlan；数值引用验证；专项规则分层按需加载 | Skill维护者 |
 | 大文件/多Rank资源失控 | 行/时间/RSS/证据预算，串行worker，超限指标不可用 | 公共底座维护者 |
 | 零值/空表/工具成功造成假阳性 | 三轴状态+检查项覆盖，独立Oracle和负向契约 | 测试负责人 |
 | 许可/敏感数据风险 | 不vendor采集脚本；逐文件来源审查、SBOM、加密/权限/脱敏证据 | 发布/安全负责人 |
 
 ### 5.2 负面影响、实现成本与迁移约束
 
-- **新增复杂度**：六个Skill之外还需维护公共Schema、指标字典、Adapter和回归样本。通过一个事实底座而非三套解析器控制维护面，不以复制仓库换取短期速度。
+- **新增复杂度**：六个Skill之外还需维护公共Schema、指标字典、Adapter和回归样本。通过唯一事实底座控制维护面，避免专题各自维护解析器和状态。
 - **首发能力受限**：WAL、Trace深查、无公共时钟和缺PMU场景可能降级/拒绝。这是可信边界，不通过扩大权限或猜测填补。
 - **资源开销**：大文件扫描、事件抽取和证据校验仍耗CPU/I/O；预算、峰值目标和超限回执见§3.3.5，尚未实测不承诺任意数据规模性能。
-- **兼容/迁移成本**：这是新包，不替换三个上游的公共API或修改AISBench代码；用户需安装完整包、提供稳定导出并确认隐私模式。既有结果/名称的后续兼容按§3.4.4执行。
+- **兼容/迁移成本**：本包独立装配，不修改推理框架或AISBench代码；用户需安装完整包、提供稳定导出并确认隐私模式。既有结果/名称的后续兼容按§3.4.4执行。
 - **人力与许可**：具体工期须在M0取得样本和锁定后端后评估，不虚构代码量/人天。来源和第三方许可需逐文件核对，未关闭风险不作正式发布。
 
 <a id="rfc-prior-art"></a>
 
 ## 6. 现有技术
 
-| 参考项目/技术 | 借鉴点 | 与本提案的差异 |
-|---|---|---|
-| MindIE Agent / mindie-profiler | 格式适配、纳秒区间计量、变体与证据定位 | 本包只适配离线事实层，不引入remote-dev、采集、sim或实验循环 |
-| Ascend/msagent | 计算/通信/调度、快慢Rank的证据化诊断规程 | 本包统一路由/上下文/指标，不原样叠加载入相互竞争的强制流程 |
-| Ascend/MindSpeed-Agent | 分析选路、质量约束、可追溯交付规范 | 本包不接部署、采集、寻优与改码闭环，仅保留离线相关规范 |
-| AISBench/benchmark RFC模板 | 本文的概述、用例、方案、测试、风险与开放问题排版 | 仅为文档结构参考，不表示本提案属于AISBench功能，不提Issue/PR |
+本包以 SQLite 只读查询、CSV/JSON 解析、整数纳秒区间运算和版本化数据契约承接既有 Profiling 产物，不接入采集、部署、寻优或改码闭环。格式与字段能力边界见 §3.3.2，计量与证据规则见 §3.3.4。
 
-已有源码路径、复用/新增边界见§3.1.1，方案优劣比较见§3.2.1，固定提交及许可见附录 A。
+当前本包模块与设计职责的衔接见 §3.1.1，通用技术选型见 §3.2.1。RFC 排版模板见 §0；许可与来源记录仅集中于附录 A 所链接的合规文件。
 
 <a id="rfc-open"></a>
 
@@ -943,13 +940,13 @@ G05 的已知映射例：R0 公共区间[1000,2000)，R1为[2100,4100)，因此u
 
 **已决定**：独立包；仅vLLM-Ascend离线分析；1+5 Skill；公共事实底座；公共CLI无网络/NPU副作用、宿主LLM按显式隐私模式控制；Markdown+JSON；先稳定独立DB/CSV、Trace受限；不做采集/改码/实机收益。
 
-**实施前要核定但不改变范围**：基础后端精确发行物/摘要；可选msprof-analyze兼容版本；首批真实样本及可公开/脱敏方式；首个验证宿主/操作系统；企业ICSL条款版本和敏感结果保留策略。它们是实现/发布准入项，不是本文已完成验证。
+**发布前要核定但不改变范围**：本包引擎精确版本/资产摘要；基础与补充产物的格式兼容矩阵；首批真实样本及可公开/脱敏方式；首个验证宿主/操作系统；企业ICSL条款版本和敏感结果保留策略。它们是实现/发布准入项，不是本文已完成验证。
 
 以下为本地RFC实现/发布前的准入问题，不是待向AISBench社区提交的问题：
 
 | ID | 待确认事项 | 决策/证据要求 | 最晚关闭阶段 |
 |---|---|---|---|
-| Q01 | 基础后端准确发行物与可选msprof-analyze支持集合 | 可获得版本/摘要、Schema兼容fixture及能力矩阵 | M0/M1，未通过不得列支持 |
+| Q01 | 本包引擎版本/摘要与基础、补充格式支持集合 | 可获得包版本/资产摘要、Schema兼容fixture及能力矩阵 | M0/M1，未通过不得列支持 |
 | Q02 | 首批真实产物与授权 | 脱敏Dense/MoE、多Rank和图模式样本，授权与人工复算清单 | M0至正式发布前 |
 | Q03 | 首个宿主与平台 | 选择实际验证组合，完成隐私/路由回放，区分已验证与设计可适配 | M3 |
 | Q04 | 安全基线与数据保留 | 适用ICSL条款版本、加密/ACL证据、保留期限及负责人 | M3放行前 |
@@ -960,24 +957,15 @@ Q01–Q04不改变已确认的离线范围，也不作为开启采集、联网�
 
 ## 附录
 
-### A. 参考资料链接
+### A. 许可与来源记录
 
-排版模板：[AISBench/benchmark `.github/ISSUE_TEMPLATE/005_rfc.yml`](<https://github.com/AISBench/benchmark/blob/df22552cc9e5981b036d8af267c09f6fb7c53c50/.github/ISSUE_TEMPLATE/005_rfc.yml>)。仅只读参照，未在仓库创建Issue。
-
-| 来源快照 | 调研定位/许可说明 |
-|---|---|
-| [MindIE Agent 主仓 `1bf883b4…`](<https://github.com/mindie-agent/mindie-agent/tree/1bf883b4a17d93e7e2bde2d400b9529e07c8d755>) | 产品总入口；不把生态目录收录当成已安装/已真机验证 |
-| [MindIE profiler `be418c78…`](<https://github.com/mindie-agent/profiler/tree/be418c78f8101b708757276c4ac161e849c668cb>)、[系统设计](<https://github.com/mindie-agent/mindie-agent/blob/1bf883b4a17d93e7e2bde2d400b9529e07c8d755/docs/profiler-system.md>) | 基础后端候选；[MIT许可证](<https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/LICENSE>)；本文不保证任意Trace可直接analyze |
-| [msagent `5414d8b1…`](<https://gitcode.com/Ascend/msagent/tree/5414d8b136eca5faeac2f3061ef55dbaf7598386>) | 专题规程与msprof-analyze接口参考；[MulanPSL-2.0](<https://gitcode.com/Ascend/msagent/blob/5414d8b136eca5faeac2f3061ef55dbaf7598386/LICENSE>) |
-| [MindSpeed-Agent `6a111dc4…`](<https://gitcode.com/Ascend/MindSpeed-Agent/tree/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f>) | 交付/质量规范和默认行为风险；[Apache-2.0](<https://gitcode.com/Ascend/MindSpeed-Agent/blob/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/LICENSE>)不自动覆盖随附第三方来源 |
-
-按文件保留版权、许可和修改说明。特别是 MindSpeed [采集主脚本](<https://gitcode.com/Ascend/MindSpeed-Agent/blob/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/skills/model-optimization/inference/ascend-profiling-collection/scripts/collect_torch_profile_case.py>)存在上游适用许可待确认的源码注释；本期不需要也不vendor该脚本。调用外部组件同样要核对其分发/依赖义务，不能以仓库根许可证替代逐文件审查。
+第三方版权、适用许可、修改说明与固定来源记录统一见 [THIRD_PARTY_NOTICES.md](<../THIRD_PARTY_NOTICES.md>) 和 [upstream-lock.json](<../upstream-lock.json>)。本文不重复来源清单；清理叙述不免除适用的许可义务。
 
 ### B. 术语表
 
 | 术语 | 本文含义 |
 |---|---|
-| Skill / 总控 / 专题 | 领域指令单元；总控做路由汇总，专题做限定范围诊断，不等于三个完整Agent |
+| Skill / 总控 / 专题 | 领域指令单元；总控做路由汇总，专题做限定范围诊断，不等于额外Agent运行时 |
 | Run / ProfileContext | 一次分析及其冻结的输入、范围、能力与指标定义上下文 |
 | Rank / Scope | 节点内进程身份及分析作用范围；不同角色/Step不可盲目混合 |
 | Observation / Finding | 可复算事实 / 引用事实的观察、假设或建议，二者不能混为实测根因 |
@@ -1007,20 +995,20 @@ Q01–Q04不改变已确认的离线范围，也不作为开启采集、联网�
 | M2 三专题 | compute/comm/schedule指令与规则、Finding验证、跨专题补证、状态三轴 | 不执行优化；无Host/PMU时必须可靠降级 |
 | M3 发布与运维 | 六Skill装配、至少一宿主回放、安全/兼容/性能测试、支持矩阵、运行手册与发布包 | 缺实测/许可材料则预览，不以单元测试替代业务验收 |
 
-开发顺序应先统一 Observation/MetricDefinition，再做提示词。不要先复制三仓脚本后补契约。
+开发顺序应先统一 Observation/MetricDefinition，再做提示词；格式适配和专题规则必须遵循同一契约，不在各专题内另建事实源。
 
 ### E. 设计完整性自检（非独立评分/认证）
 
 | 检查项 | 本文证据 | 交付状态 |
 |---|---|---|
 | 角色/痛点/Why、范围与需求闭环 | §1，R01–R13追踪 | 已给出设计 |
-| 存量关系/选型/模块与接口边界 | §3.2，§3.1，§3.5.2 | 已给出；实现未开始 |
+| 存量关系/选型/模块与接口边界 | §3.2，§3.1，§3.5.2 | 原方案边界已给出；当前模块衔接见§3.1.1，逐项实现状态待核验 |
 | 五类图与领域模型 | §3.1.2架构、§3.1.3类图、§3.3.1.3流程、§3.3.1.4时序、§3.3.3.1数据流及§3.3.3.2实体 | 文本/图语义自检；读者需支持Mermaid渲染 |
 | 易用性、错误与可观测/维护/安全 | §3.5.2、§3.4，含N/A架构原因与ICSL材料 | 设计已给出；未宣称送检通过 |
 | 约束、扩展点与前后一年兼容 | §3.2.2、§3.3.2、§3.4.4、§3.4.5 | 兼容措施已定义，需发布回归证实 |
 | 正常/异常/组合不变量/性能兼容协作测试 | §4，固定真值/seed/断言与准入 | 验收计划已给出，未执行产品测试 |
 | 无“报告存在=成功”、无“理论=实测”、无“相关=根因” | §3.3.3.3、§3.3.3.4、§3.3.4、§4.7 | 已明确设计约束 |
-| 实际实现与验证状态透明 | §1.1、§3.2.2、§4.7、§7.1 | 文档交付，不代表Skill包已实现或验证 |
+| 实际实现与验证状态透明 | §0、§3.1.1、§3.2.2、§4.7、§7.1 | 历史设计与现有模块分开表述；不据文档推定逐项实现或验证 |
 
 ### F. 原章节与RFC结构迁移对照
 
@@ -1028,7 +1016,7 @@ Q01–Q04不改变已确认的离线范围，也不作为开启采集、联网�
 |---|---|
 | 设计结论摘要、背景/目标 | §1及§3.1设计原则 |
 | 需求追踪 | §2.2 |
-| 来源、复用边界、选型 | §3.1.1、§3.2、§6与附录 A |
+| 本包衔接、格式适配边界、选型 | §3.1.1、§3.2、§6 |
 | 架构、类图、包结构、执行模型 | §3.1 |
 | 六Skill职责、路由与流程/时序 | §3.3.1 |
 | 输入、窗口、拓扑、能力 | §3.3.2 |

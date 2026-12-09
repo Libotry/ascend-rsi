@@ -1,10 +1,10 @@
 # Facts、Findings 与交付质量操作约定
 
-输入约束见[输入约定](<input-contract.md>)，数值定义见[指标约定](<metrics-contract.md>)。本规程提炼 MindSpeed 的能力选路、执行结果解读、报告章节与故障检查，重写为独立本地离线交付；原文[固定 Skill](<../../third_party/MindSpeed-Agent/skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md>)与 Apache-2.0 许可见[来源清单](<upstream-provenance.md>)。**产物质量不等于 success 是本包的强化约束，不声称上游已提供本包的三轴状态。**
+输入约束见[输入约定](<input-contract.md>)，数值定义见[指标约定](<metrics-contract.md>)。本规程规定本地离线分析的能力选路、质量检查和三件套交付。**执行成功不等于产物质量充分，必须分别报告三轴状态。**第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 ## 1. 统一执行顺序
 
-命令入口统一为 `python <P>/shared/scripts/analyze.py`。`P` 从包根 manifest 定位，不依赖 cwd。实际参数以本包当前 `--help`/doctor 为准；没有已实现能力不能套用上游 CLI。
+命令入口统一为 `python <P>/shared/scripts/analyze.py`。`P` 从包根 manifest 定位，不依赖 cwd。实际参数以本包当前 `--help`/doctor 为准；未实现的能力按 unsupported 回执，不替换为其他工具命令。
 
 | 命令约定 | 动作与停止条件 |
 |---|---|

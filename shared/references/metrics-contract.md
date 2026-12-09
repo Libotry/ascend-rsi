@@ -1,6 +1,6 @@
 # 统一指标与证据核算规程
 
-本规程改写自 MIT profiler 的 [固定 README](<../../third_party/profiler/README.md>)中“为什么需要 profiler”“为什么 mindie-profiler 的数据不会骗人”及 `analyze/correlate` 契约。保留显式窗口、区间 union、单权威源、重复 TaskId 保护，收窄为只读离线分析；原许可和指纹见[来源清单](<upstream-provenance.md>)。
+本规程规定只读离线分析的显式窗口、区间 union、单权威源与重复 TaskId 保护。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 ## 1. 唯一事实源
 

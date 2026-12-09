@@ -18,21 +18,16 @@
 | [package-manifest.json](<package-manifest.json>) | Skill 包清单与版本元数据（声明 `root_skill`、`agents_guide` 与 8 个平级 Skill，供 cwd 无关定位与完整性检查） |
 | [ascend_rsi/](<ascend_rsi/>) | 纯 Python 标准库离线引擎（`intervals.py`、`engine.py`、`correlate.py`、`clock_phase.py`、`memory.py`、`comm_detail.py`、`patterns.py`、`advisor_roofline.py`、`dag.py`、`compare.py`、`worker.py`、`cli.py`） |
 | [shared/scripts/analyze.py](<shared/scripts/analyze.py>) | 唯一确定性 CLI 入口（不依赖当前工作目录） |
-| [shared/references/](<shared/references/>) | 8 份共享规程与专题 Playbook（输入、指标、结果、诊断规则、三专题、上游溯源） |
+| [shared/references/](<shared/references/>) | 7 份共享规程与专题 Playbook（输入、指标、结果、诊断规则、三专题） |
 | [skills/](<skills/>) | 8 个平级 Skill：`vllm-ascend-profile`（总控）、`-validate`、`-overview`、`-compute`、`-communication`、`-schedule`、`-memory`、`-compare` |
 | [docs/vllm-ascend-profiling-design-v1.md](<docs/vllm-ascend-profiling-design-v1.md>) | RFC 版架构与契约设计文档 |
-| [third_party/](<third_party/>) | 上游许可证与固定快照留档（仅作溯源参考，运行时不注册、不执行） |
-| [THIRD_PARTY_NOTICES.md](<THIRD_PARTY_NOTICES.md>) / [upstream-lock.json](<upstream-lock.json>) | 上游复用清单、许可证边界、修改说明与固定 SHA/文件哈希 |
+| [third_party/](<third_party/>) | 第三方许可证与许可核验材料（不作为运行指令） |
+| [THIRD_PARTY_NOTICES.md](<THIRD_PARTY_NOTICES.md>) / [upstream-lock.json](<upstream-lock.json>) | 第三方归属、许可证边界、修改说明与来源/文件哈希 |
 | [tests/](<tests/>) | 离线 CPU 单元测试（引擎、区间数学、Host↔Device 关联、DAG/显存/通信/对比扩展、CLI 协议与安全约束） |
 
-## 上游复用与许可
+## 许可
 
-本项目原创代码与文档采用 Apache-2.0（见 [LICENSE](<LICENSE>)）；第三方组件保留各自版权与许可证，详见 [THIRD_PARTY_NOTICES.md](<THIRD_PARTY_NOTICES.md>) 与 [upstream-lock.json](<upstream-lock.json>)：
-
-1. **mindie-agent/profiler**（MIT，固定提交 `be418c78...`）：在 [ascend_rsi/intervals.py](<ascend_rsi/intervals.py>) 提取复用 `merge_intervals` / `union_length` / `subtract_length` 三个纯整数区间原语（保留 MIT 声明；Type-7 分布由本包独立实现），并在 [metrics-contract.md](<shared/references/metrics-contract.md>) 复用显式窗口与重复 `globalTaskId` 保护规程。
-2. **Ascend/msagent**（MulanPSL-2.0，固定提交 `5414d8b1...`）：改写计算、通信、调度及快慢 Rank 专题分析流程到 [shared/references/](<shared/references/>) 与对应专题 Skill，移除 MCP/任意 SQL、设备探测和改环境动作。
-3. **Ascend/MindSpeed-Agent**（Apache-2.0，固定提交 `6a111dc4...`）：改写 `ascend-msprof-analyze-cli` 的能力路由、产物质量检查与报告结构到总控与 [result-contract.md](<shared/references/result-contract.md>)，未复制任何采集脚本。
-4. **mindie-agent/mindie-agent-codex**（固定提交 `1b6c727f...`）：核验其 `LICENSE` 未明确覆盖 `plugins/.../references`，因此**仅做概念参考，未复制原文**。
+本项目原创代码与文档采用 [Apache-2.0](<LICENSE>)；第三方内容保留各自版权与许可。必要的归属、修改声明和来源记录集中在 [THIRD_PARTY_NOTICES.md](<THIRD_PARTY_NOTICES.md>) 与 [upstream-lock.json](<upstream-lock.json>)。
 
 ## 快速使用（纯离线 CPU）
 

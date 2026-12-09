@@ -1,6 +1,6 @@
-# 计算专题 SOP（离线改写）
+# 计算专题 SOP（离线）
 
-**来源与修改声明**：基于 msagent 固定快照的 [ascend-computation-analysis](<../../third_party/msagent/skills/profiler/ascend-computation-analysis/SKILL.md>)，重点改写 Input Priority、Step 1–4、Step 5 advisor reading、Step 7、Degraded Modes。原作者相关版权为 Huawei Technologies Co., Ltd.；保留 [MulanPSL-2.0](<../../third_party/msagent/LICENSE>)。本包改变了 Rank 选择、工具入口、阈值/证据规范，移除 MCP/任意 SQL、advisor 自动执行与代码优化动作。固定 SHA 与映射见[溯源表](<upstream-provenance.md>)。
+本规程限定 Rank 选择、工具入口及证据要求；不执行任意 SQL、自动运行 advisor 或修改业务代码。第三方内容的许可及修改声明见[第三方声明](<../../THIRD_PARTY_NOTICES.md>)。
 
 ## 1. 建立范围，不先盯单个 Top 算子
 
@@ -22,7 +22,7 @@
 
 ## 4. Advisor 只是交叉证据
 
-只读已登记、可解析且同 capture/scope 的 advisor 产物；先实际列工作表，再看问题综述和触发项，不假设存在 AICPU/Shape/Block Dim 等表。把建议与原始时长/覆盖对照，重新按本 scope 的影响排序。没有 advisor 不阻塞基础热点；不自动安装/执行上游工具，不复制 advisor 建议为已验证事实。
+只读已登记、可解析且同 capture/scope 的 advisor 产物；先实际列工作表，再看问题综述和触发项，不假设存在 AICPU/Shape/Block Dim 等表。把建议与原始时长/覆盖对照，重新按本 scope 的影响排序。没有 advisor 不阻塞基础热点；不自动安装/执行外部工具，不复制 advisor 建议为已验证事实。
 
 ## 5. 可交付内容
 

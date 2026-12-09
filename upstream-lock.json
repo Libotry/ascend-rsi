@@ -1,9 +1,8 @@
 {
   "schema_version": "ascend-rsi-upstream-lock/1.0",
   "runtime_network_dependency": false,
-  "snapshot_policy": "Only selected original text and license snapshots; third_party Skill files are inert provenance, never registered or executed",
+  "snapshot_policy": "Only license texts and license-scope review material are distributed; non-license README/Skill snapshots are not included",
   "notice_file": "THIRD_PARTY_NOTICES.md",
-  "mapping_file": "shared/references/upstream-provenance.md",
   "sources": [
     {
       "id": "profiler",
@@ -13,6 +12,8 @@
       "copyright": "Copyright (c) 2026 vllm-ascend-workspace",
       "reuse": "adapted_text_and_extracted_interval_functions",
       "targets": [
+        "ascend_rsi/intervals.py",
+        "ascend_rsi/correlate.py",
         "shared/references/metrics-contract.md",
         "skills/vllm-ascend-profile-overview/SKILL.md"
       ],
@@ -35,14 +36,6 @@
           "local_path": "third_party/profiler/LICENSE",
           "sha256": "99128763dbc145550ffb9ac8d2f9dd68cbe784173a63daa3bc143f75df5ab693",
           "size_bytes": 1078,
-          "snapshot": "complete_unmodified_bytes"
-        },
-        {
-          "upstream_path": "README.md",
-          "url": "https://raw.githubusercontent.com/mindie-agent/profiler/be418c78f8101b708757276c4ac161e849c668cb/README.md",
-          "local_path": "third_party/profiler/README.md",
-          "sha256": "f397f85caeab9f8ff260d24f31e04ce6a57910c9aabe37dae051249979a4af66",
-          "size_bytes": 52581,
           "snapshot": "complete_unmodified_bytes"
         }
       ],
@@ -100,11 +93,20 @@
       "license": "MulanPSL-2.0",
       "copyright": "Copyright (c) 2026 Huawei Technologies Co., Ltd.",
       "reuse": "adapted_topic_procedures",
+      "original_paths": [
+        "skills/profiler/ascend-computation-analysis/SKILL.md",
+        "skills/profiler/ascend-communication-analysis/SKILL.md",
+        "skills/profiler/ascend-schedule-analysis/SKILL.md",
+        "skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md"
+      ],
       "targets": [
         "shared/references/compute-playbook.md",
         "shared/references/communication-playbook.md",
         "shared/references/schedule-playbook.md",
-        "shared/references/diagnosis-rules.md"
+        "shared/references/diagnosis-rules.md",
+        "skills/vllm-ascend-profile-compute/SKILL.md",
+        "skills/vllm-ascend-profile-communication/SKILL.md",
+        "skills/vllm-ascend-profile-schedule/SKILL.md"
       ],
       "sections": [
         "computation: Input Priority; Steps 1-4; Step5 advisor reading; Step7; Degraded Modes",
@@ -126,38 +128,6 @@
           "sha256": "8d3885e3ce5c7867b85860cde895c21d64ca568587c0e42422c38e8a87b03a97",
           "size_bytes": 9171,
           "snapshot": "complete_unmodified_bytes"
-        },
-        {
-          "upstream_path": "skills/profiler/ascend-computation-analysis/SKILL.md",
-          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-computation-analysis/SKILL.md",
-          "local_path": "third_party/msagent/skills/profiler/ascend-computation-analysis/SKILL.md",
-          "sha256": "2df6a32c4dbea45130740ec933bdf07bf28f506480d3e006a85431e38335be88",
-          "size_bytes": 11425,
-          "snapshot": "complete_unmodified_bytes"
-        },
-        {
-          "upstream_path": "skills/profiler/ascend-communication-analysis/SKILL.md",
-          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-communication-analysis/SKILL.md",
-          "local_path": "third_party/msagent/skills/profiler/ascend-communication-analysis/SKILL.md",
-          "sha256": "64cced92a2a1b9f7777a80e2cd19b2eb84800c841fc51cd12167d3193bd8497e",
-          "size_bytes": 29449,
-          "snapshot": "complete_unmodified_bytes"
-        },
-        {
-          "upstream_path": "skills/profiler/ascend-schedule-analysis/SKILL.md",
-          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-schedule-analysis/SKILL.md",
-          "local_path": "third_party/msagent/skills/profiler/ascend-schedule-analysis/SKILL.md",
-          "sha256": "0371b25bf1bf1ef34f79980ab2e32e8dd55c864d9b52c06ca74da7969f63553d",
-          "size_bytes": 14610,
-          "snapshot": "complete_unmodified_bytes"
-        },
-        {
-          "upstream_path": "skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md",
-          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md",
-          "local_path": "third_party/msagent/skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md",
-          "sha256": "3977d701f9acc7f568d37e17220688885bc443c9cda0cfb2d5865196e4533eb5",
-          "size_bytes": 8204,
-          "snapshot": "complete_unmodified_bytes"
         }
       ]
     },
@@ -168,9 +138,13 @@
       "license": "Apache-2.0",
       "author_metadata": "Liccol",
       "reuse": "adapted_routing_and_delivery_procedure",
+      "original_paths": [
+        "skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md"
+      ],
       "targets": [
         "shared/references/result-contract.md",
-        "skills/vllm-ascend-profile/SKILL.md"
+        "skills/vllm-ascend-profile/SKILL.md",
+        "skills/vllm-ascend-profile-overview/SKILL.md"
       ],
       "sections": [
         "步骤一: 选择分析能力",
@@ -197,14 +171,6 @@
           "sha256": "0583b54db56f5cc7349ae39e42e87c4fb23612ad615b7db45ebbe34d8101a1dc",
           "size_bytes": 11360,
           "snapshot": "complete_unmodified_bytes"
-        },
-        {
-          "upstream_path": "skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md",
-          "url": "https://raw.gitcode.com/Ascend/MindSpeed-Agent/raw/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md",
-          "local_path": "third_party/MindSpeed-Agent/skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md",
-          "sha256": "91ac3acbd38745e157c2d37eb85905d3f31a51a13f72ac605cae4daab43241f1",
-          "size_bytes": 15061,
-          "snapshot": "complete_unmodified_bytes"
         }
       ]
     },
@@ -222,35 +188,8 @@
         "copy_target_references": false
       },
       "assets": [],
-      "references": [
-        {
-          "upstream_path": "plugins/mindie-agent/skills/mindie-agent/references/domain-skills.md",
-          "git_blob_sha": "259eb7094866f579a964a71ce3efa1d39a7ed2ac",
-          "size_bytes": 8154,
-          "url": "https://github.com/mindie-agent/mindie-agent-codex/blob/1b6c727f79a7abffc409f40ef61c6cbf68fb1267/plugins/mindie-agent/skills/mindie-agent/references/domain-skills.md",
-          "sections": [
-            "1: purpose versus evidence and unknown conditions (concept only)",
-            "4: explicit windows and non-additive measurement (concept only)"
-          ],
-          "vendored": false
-        },
-        {
-          "upstream_path": "plugins/mindie-agent/skills/mindie-agent/references/diagnostic-reasoning.md",
-          "git_blob_sha": "d3db2adfe43b77c6ac7d74fb3e9ed362466cab23",
-          "sha256": "486e8f3debdff3aefcb8bb348da6c9fff581464a91e833374b0314f0794c7726",
-          "size_bytes": 10068,
-          "url": "https://github.com/mindie-agent/mindie-agent-codex/blob/1b6c727f79a7abffc409f40ef61c6cbf68fb1267/plugins/mindie-agent/skills/mindie-agent/references/diagnostic-reasoning.md",
-          "sections": [
-            "1: discriminating hypotheses (concept only)",
-            "2: independent evidence (concept only)"
-          ],
-          "vendored": false
-        }
-      ],
       "modifications": [
-        "No copied target reference text; only general concepts cited",
-        "Use separately MIT-licensed profiler README for actual union/TaskId procedure adaptation",
-        "No runtime dependency, remote execution, lease or tuning loop"
+        "No target reference text copied; license-scope review only; no runtime dependency"
       ]
     }
   ]
