@@ -136,8 +136,11 @@ def main():
             )
     summary = summarize(events, windows=windows, top_n=spec.get("top_n", 20), capabilities=bundle.get("capabilities")) if kind else None
     from .advisor_roofline import compute_roofline
+    from .breakdown import build_hierarchical_breakdown, extract_sqlite_stage_markers
     from .clock_phase import analyze_same_node_clocks, infer_phase_hints
-    from .patterns import scan_stream_patterns, segment_timeline
+    from .comm_detail import attribute_cross_rank_stragglers
+    from .memory import reconcile_memory_p0_p4
+    from .patterns import scan_compute_diagnostics, scan_stream_patterns, segment_timeline
     anc = bundle.setdefault("ancillary", {})
     if anc.get("profiler_info"):
         clock_info = analyze_same_node_clocks(anc["profiler_info"], (summary or {}).get("rows"))
@@ -150,7 +153,35 @@ def main():
             anc["roofline"] = compute_roofline(summary["hotspots"], chip_name=spec.get("chip"))
     if events:
         anc["stream_patterns"] = scan_stream_patterns(events)
+        anc["compute_diagnostics"] = scan_compute_diagnostics(events)
         anc["candidate_segments"] = segment_timeline(events)
+    if summary and summary.get("rows"):
+        anc["cross_rank_attribution"] = attribute_cross_rank_stragglers(
+            summary["rows"],
+            sqlite_hccl=anc.get("sqlite_hccl"),
+            cluster_comm_bandwidth=anc.get("cluster_comm_bandwidth"),
+            communication_matrix=anc.get("communication_matrix"),
+            clock_alignment=anc.get("clock_alignment"),
+        )
+    mem_rec = reconcile_memory_p0_p4(anc)
+    if mem_rec is not None:
+        anc["memory_reconciliation"] = mem_rec
+    sqlite_markers: dict[str, dict] = {}
+    for src in bundle.get("sources") or []:
+        if src.get("format") == "sqlite" and src.get("usage") == "primary":
+            rk = str(src.get("rank_key", "unknown:unknown"))
+            if rk not in sqlite_markers:
+                sqlite_markers[rk] = extract_sqlite_stage_markers(
+                    Path(src["path"]), rank_key=rk, max_rows=limits["max_rows"],
+                )
+    if events or anc.get("step_trace_time"):
+        anc["breakdown"] = build_hierarchical_breakdown(
+            events,
+            summary_rows=(summary or {}).get("rows"),
+            ancillary=anc,
+            sqlite_markers_by_rank=sqlite_markers,
+            anchor=spec.get("anchor"),
+        )
     if not anc:
         bundle.pop("ancillary", None)
     # Event rows remain local evidence; do not return the entire trace to the host.

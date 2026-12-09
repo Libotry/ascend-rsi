@@ -275,3 +275,115 @@ def segment_timeline(events: list[dict[str, Any]], max_segments: int = 24) -> di
         for i, r in enumerate(runs, 1)
     ]
     return {"rank_key": rk, "method": "heuristic_regime_transitions", "candidate_segments": segs, "verified": False}
+
+
+def _is_hccl_schedule_name(name: str, op_type: str = "") -> bool:
+    text = f"{name} {op_type}".lower()
+    return any(k in text for k in ("hcom", "hccl", "notify_wait", "rdma_send", "reduce_inline", "memcpy_async"))
+
+
+def scan_compute_diagnostics(events: list[dict[str, Any]], *, top_n: int = 10) -> dict[str, Any]:
+    """Scan AICPU/float64 fallbacks, Cast/TransData storms, dynamic shapes, low blockDim, and MTE2-bound hints."""
+    dev = [e for e in events if e.get("activity", "device") == "device" and e.get("kind") != "logical_op"]
+    if not dev:
+        return {"by_rank": {}}
+
+    by_rank: dict[str, list[dict[str, Any]]] = {}
+    for ev in dev:
+        by_rank.setdefault(str(ev.get("rank_key", "unknown:unknown")), []).append(ev)
+
+    out: dict[str, Any] = {}
+    for rk, rows in sorted(by_rank.items()):
+        total_compute_ns = 0
+        aicpu_ops: dict[str, dict[str, Any]] = {}
+        hccl_aicpu_ops: dict[str, dict[str, Any]] = {}
+        double_ops: dict[str, dict[str, Any]] = {}
+        low_bdim: dict[str, dict[str, Any]] = {}
+        mte_heavy: dict[str, dict[str, Any]] = {}
+        shapes_by_op: dict[str, dict[str, Any]] = {}
+        cast_count = 0
+        cast_ns = 0
+
+        for ev in rows:
+            if ev.get("kind") == "communication":
+                continue
+            dur = max(0, int(ev["end_ns"]) - int(ev["start_ns"]))
+            name = str(ev.get("name", "unknown"))
+            pmu = ev.get("pmu") or {}
+            core = str(pmu.get("core") or "").upper()
+            op_type = str(pmu.get("op_type") or "")
+            dtype = str(ev.get("dtype") or "").upper()
+            shape = str(ev.get("shape") or "unknown").strip()
+            if ev.get("kind") == "compute":
+                total_compute_ns += dur
+            if _is_conversion(name, op_type):
+                cast_count += 1
+                cast_ns += dur
+
+            if "AICPU" in core or "AI_CPU" in core:
+                target = hccl_aicpu_ops if _is_hccl_schedule_name(name, op_type) else aicpu_ops
+                b = target.setdefault(name, {"name": name, "count": 0, "duration_ns": 0})
+                b["count"] += 1; b["duration_ns"] += dur
+            if any(dt in dtype for dt in ("FLOAT64", "DOUBLE")):
+                b = double_ops.setdefault(name, {"name": name, "dtype": dtype[:40], "count": 0, "duration_ns": 0})
+                b["count"] += 1; b["duration_ns"] += dur
+
+            if shape not in ("", "unknown", "N/A"):
+                sb = shapes_by_op.setdefault(name, {"name": name, "shapes": set(), "count": 0, "duration_ns": 0})
+                sb["shapes"].add(shape)
+                sb["count"] += 1; sb["duration_ns"] += dur
+
+            bdim = pmu.get("block_dim")
+            if isinstance(bdim, (int, float)) and 0 < bdim < 8 and ("AICORE" in core or "AI_CORE" in core or "CUBE" in core or "VECTOR" in core):
+                b = low_bdim.setdefault(name, {"name": name, "min_block_dim": int(bdim), "count": 0, "duration_ns": 0})
+                b["min_block_dim"] = min(b["min_block_dim"], int(bdim))
+                b["count"] += 1; b["duration_ns"] += dur
+
+            mte2 = pmu.get("aic_mte2_ratio")
+            mac = pmu.get("aic_mac_ratio")
+            if isinstance(mte2, (int, float)) and mte2 >= 0.70 and (not isinstance(mac, (int, float)) or mac <= 0.30):
+                b = mte_heavy.setdefault(name, {"name": name, "count": 0, "duration_ns": 0, "mte2_w": 0.0})
+                b["count"] += 1; b["duration_ns"] += dur; b["mte2_w"] += float(mte2) * dur
+
+        def finalize_list(bucket_map: dict[str, dict[str, Any]], extra_fn=None) -> list[dict[str, Any]]:
+            items = []
+            for b in sorted(bucket_map.values(), key=lambda x: (-x["duration_ns"], -x["count"]))[:top_n]:
+                row = {**b, "duration_ms": _ms(b.pop("duration_ns"))}
+                if extra_fn:
+                    extra_fn(row)
+                items.append(row)
+            return items
+
+        dyn_shapes = []
+        for sb in sorted(shapes_by_op.values(), key=lambda x: (-len(x["shapes"]), -x["duration_ns"])):
+            if len(sb["shapes"]) >= 4:
+                dyn_shapes.append({
+                    "name": sb["name"], "distinct_shapes": len(sb["shapes"]),
+                    "count": sb["count"], "duration_ms": _ms(sb["duration_ns"]),
+                })
+                if len(dyn_shapes) >= top_n:
+                    break
+
+        mte_items = finalize_list(mte_heavy)
+        for it in mte_items:
+            dur_ns = it["duration_ms"] * 1_000_000.0
+            it["avg_aic_mte2_ratio"] = round(it.pop("mte2_w") / dur_ns, 4) if dur_ns > 0 else None
+
+        cast_share = round(cast_ns * 100.0 / total_compute_ns, 2) if total_compute_ns > 0 else 0.0
+        out[rk] = {
+            "rank_key": rk,
+            "aicpu_fallbacks": finalize_list(aicpu_ops),
+            "hccl_schedule_aicpu_count": sum(v["count"] for v in hccl_aicpu_ops.values()),
+            "double_dtype_fallbacks": finalize_list(double_ops),
+            "dynamic_shape_candidates": dyn_shapes,
+            "low_block_dim_ops": finalize_list(low_bdim),
+            "mte2_bound_hints": mte_items,
+            "cast_transdata_storm": {
+                "count": cast_count,
+                "duration_ms": _ms(cast_ns),
+                "share_of_compute_pct": cast_share,
+                "triggered": cast_count >= 4 or (cast_count >= 2 and cast_share >= 15.0),
+            },
+            "verification_state": "unverified",
+        }
+    return {"by_rank": out}

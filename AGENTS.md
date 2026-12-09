@@ -28,7 +28,8 @@
 | [ascend_rsi/engine.py](<ascend_rsi/engine.py>) | 有界只读目录扫描、`*_ascend_pt` 去重、只读 SQLite（拒绝 WAL/侧车）与 CSV/JSON 解析 |
 | [ascend_rsi/correlate.py](<ascend_rsi/correlate.py>) | SQLite 与流式 `trace_view.json` 的 Host↔Device 关联与设备空窗归因 |
 | [ascend_rsi/dag.py](<ascend_rsi/dag.py>) | 同流 FIFO + 显式跨流 Event 同步边的多流 DAG 关键路径与 ACLGraph 重放检测 |
-| [ascend_rsi/patterns.py](<ascend_rsi/patterns.py>) | 同流 Cast/小算子簇扫描与保守候选分段 |
+| [ascend_rsi/patterns.py](<ascend_rsi/patterns.py>) | 同流 Cast/小算子簇扫描、计算异常线索与保守候选分段 |
+| [ascend_rsi/breakdown.py](<ascend_rsi/breakdown.py>) | 语义块归类（含 100% 守恒核对）与“端到端 → 阶段 → 稳态 Step”拆解 |
 | [ascend_rsi/memory.py](<ascend_rsi/memory.py>) | 离线显存 CSV 与 SQLite `MEMORY_RECORD` 剖析 |
 | [ascend_rsi/comm_detail.py](<ascend_rsi/comm_detail.py>) | SQLite HCCL 逐实例 Wait-First 分析、并行通信域映射与 `cluster_analysis_output` |
 | [ascend_rsi/clock_phase.py](<ascend_rsi/clock_phase.py>) | 同机单调时钟起跑偏移估算（跨机不对齐）与保守 Prefill/Decode 阶段线索 |

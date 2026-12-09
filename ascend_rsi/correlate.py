@@ -1,17 +1,10 @@
 """Bounded, read-only offline Host/CANN-to-Device correlation for one rank window.
 
-Design and correlation invariants (explicit connection IDs, strict-stack ancestry
-uniqueness, ACLGraph duplicate globalTaskId protection, device-gap host evidence,
-and incremental Chrome-trace streaming) are adapted from mindie-agent/profiler
-(MIT License, Copyright (c) 2026 vllm-ascend-workspace) at commit
-be418c78f8101b708757276c4ac161e849c668cb:
-  - mindie_profiler/correlate.py
-  - mindie_profiler/correlate_index.py
-  - mindie_profiler/sources_trace_stream.py
+Supports both Ascend SQLite DB (TASK/CANN_API/PYTORCH_API/CONNECTION_IDS) and
+streaming Ascend PyTorch Profiler Chrome trace exports (trace_view.json).
 
-Adapted for ascend-rsi's zero-dependency, read-only stdlib offline engine:
-supports both Ascend SQLite DB (TASK/CANN_API/PYTORCH_API/CONNECTION_IDS) and
-Ascend PyTorch Profiler Chrome trace exports (trace_view.json).
+Adapted zero-dependency correlation logic; MIT License (see THIRD_PARTY_NOTICES.md).
+Copyright (c) 2026 vllm-ascend-workspace
 """
 from __future__ import annotations
 
@@ -657,10 +650,11 @@ def correlate_trace(
         return False
 
     host_events: list[dict[str, Any]] = []
+    flow_host_ops: list[dict[str, Any]] = []
     # Flow endpoints for HostToDevice / async_npu / async_task_queue launch latency
-    h2d_start: dict[str, int] = {}
+    h2d_start: dict[str, tuple[int, str | None]] = {}
     h2d_end: dict[str, int] = {}
-    async_npu_start: dict[str, int] = {}
+    async_npu_start: dict[str, tuple[int, str | None]] = {}
     async_npu_end: dict[str, int] = {}
     queue_start: dict[str, int] = {}
     queue_end: dict[str, int] = {}
@@ -680,14 +674,15 @@ def correlate_trace(
             fid = str(ev.get("id", ""))
             if not fid:
                 continue
+            tid_val = None if ev.get("tid") is None else str(ev.get("tid"))
             if cat == "HostToDevice":
                 if ph == "s":
-                    h2d_start[fid] = ts_ns
+                    h2d_start[fid] = (ts_ns, tid_val)
                 else:
                     h2d_end[fid] = ts_ns
             elif cat == "async_npu":
                 if ph == "s":
-                    async_npu_start[fid] = ts_ns
+                    async_npu_start[fid] = (ts_ns, tid_val)
                 else:
                     async_npu_end[fid] = ts_ns
             elif cat == "async_task_queue":
@@ -707,45 +702,110 @@ def correlate_trace(
         if cat in ("python_function", "cpu_op", "enqueue", "dequeue"):
             category_counts[cat] = category_counts.get(cat, 0) + 1
             name = str(ev.get("name") or "unknown")
+            args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+            cstack = args.get("Call stack")
+            tid_s = None if ev.get("tid") is None else str(ev.get("tid"))
             if cat in ("cpu_op", "enqueue", "dequeue") and not name.lower().startswith("profilerstep"):
                 bucket = host_window_totals.setdefault((cat, name), {"category": cat, "name": name, "count": 0, "duration_ns": 0, "max_ns": 0})
                 bucket["count"] += 1
                 bucket["duration_ns"] += dur_ns
                 if dur_ns > bucket["max_ns"]:
                     bucket["max_ns"] = dur_ns
+                if len(flow_host_ops) < 50_000:
+                    flow_host_ops.append({
+                        "category": cat, "name": name, "start_ns": ts_ns, "end_ns": ev_end,
+                        "tid": tid_s, "call_stack": str(cstack)[:600] if cstack else None,
+                    })
             if merged_gap_windows and overlaps_target_gaps(ts_ns, ev_end) and len(host_events) < 250_000:
-                args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
-                cstack = args.get("Call stack")
                 host_events.append({
                     "category": cat,
                     "name": name,
                     "start_ns": ts_ns,
                     "end_ns": ev_end,
-                    "tid": None if ev.get("tid") is None else str(ev.get("tid")),
+                    "tid": tid_s,
                     "call_stack": str(cstack)[:600] if cstack else None,
                 })
 
-    # Compute flow latencies within the window.
-    h2d_lat_ns = [
-        max(0, end - h2d_start[fid])
-        for fid, end in h2d_end.items()
-        if fid in h2d_start and start_ns <= end <= end_ns
-    ]
-    torch_to_npu_ns = [
-        max(0, end - async_npu_start[fid])
-        for fid, end in async_npu_end.items()
-        if fid in async_npu_start and start_ns <= end <= end_ns
-    ]
+    # Compute flow latencies within the window and correlate slowest flows to Host ops.
+    flow_records: list[tuple[str, str, int, int, str | None]] = []
+    h2d_lat_ns: list[int] = []
+    for fid, end in h2d_end.items():
+        if fid in h2d_start and start_ns <= end <= end_ns:
+            s_ns, s_tid = h2d_start[fid]
+            h2d_lat_ns.append(max(0, end - s_ns))
+            flow_records.append(("HostToDevice", fid, s_ns, end, s_tid))
+    torch_to_npu_ns: list[int] = []
+    for fid, end in async_npu_end.items():
+        if fid in async_npu_start and start_ns <= end <= end_ns:
+            s_ns, s_tid = async_npu_start[fid]
+            torch_to_npu_ns.append(max(0, end - s_ns))
+            flow_records.append(("async_npu", fid, s_ns, end, s_tid))
     queue_lat_ns = [
         max(0, end - queue_start[fid])
         for fid, end in queue_end.items()
         if fid in queue_start and start_ns - margin <= end <= end_ns
     ]
+
+    flow_lookup_by_tid: dict[str, _IntervalLookup] = {}
+    tmp_by_tid: dict[str, list[dict[str, Any]]] = {}
+    for op in flow_host_ops:
+        if op["tid"] is not None:
+            tmp_by_tid.setdefault(op["tid"], []).append(op)
+    for tid_k, ops in tmp_by_tid.items():
+        flow_lookup_by_tid[tid_k] = _IntervalLookup(ops)
+    global_flow_lookup = _IntervalLookup(flow_host_ops)
+
+    correlated_calls: list[dict[str, Any]] = []
+    flow_records.sort(key=lambda r: -(r[3] - r[2]))
+    for fcat, fid, s_ns, e_ns, s_tid in flow_records[:max_calls]:
+        cands: list[dict[str, Any]] = []
+        if s_tid is not None and s_tid in flow_lookup_by_tid:
+            cands = flow_lookup_by_tid[s_tid].containing(s_ns, s_ns)
+        if not cands:
+            cands = global_flow_lookup.containing(s_ns, s_ns)
+        best = min(cands, key=lambda c: c["end_ns"] - c["start_ns"]) if cands else None
+        correlated_calls.append({
+            "source": "flow_correlation",
+            "flow_category": fcat,
+            "flow_id": fid,
+            "launch_ns": s_ns,
+            "device_start_ns": e_ns,
+            "launch_latency_ms": _ms(max(0, e_ns - s_ns)),
+            "tid": s_tid,
+            "host_op": {
+                "category": best["category"],
+                "name": best["name"],
+                "start_ns": best["start_ns"],
+                "end_ns": best["end_ns"],
+                **({"call_stack": best["call_stack"][:400]} if best.get("call_stack") else {}),
+            } if best else None,
+        })
+
     h2d_dist = distribution(h2d_lat_ns)
     t2n_dist = distribution(torch_to_npu_ns)
     q_dist = distribution(queue_lat_ns)
 
     gap_rows = _build_gap_rows(target_gaps, host_events, min_gap_ns=min_gap_ns, top_gaps=top_gaps)
+    if not correlated_calls and gap_rows:
+        for ev in gap_rows[0].get("host_evidence") or []:
+            correlated_calls.append({
+                "source": "gap_boundary",
+                "flow_category": None,
+                "flow_id": None,
+                "launch_ns": ev["start_ns"],
+                "device_start_ns": None,
+                "launch_latency_ms": ev["duration_ms"],
+                "tid": ev.get("tid"),
+                "host_op": {
+                    "category": ev["category"],
+                    "name": ev["name"],
+                    "start_ns": ev["start_ns"],
+                    "end_ns": ev["end_ns"],
+                    **({"call_stack": ev["call_stack"]} if ev.get("call_stack") else {}),
+                },
+            })
+            if len(correlated_calls) >= max_calls:
+                break
     cpu_op_total_ns = sum(v["duration_ns"] for (cat, _), v in host_window_totals.items() if cat == "cpu_op")
     top_host_ops = sorted(host_window_totals.values(), key=lambda x: -x["duration_ns"])[:15]
     for item in top_host_ops:
@@ -781,7 +841,7 @@ def correlate_trace(
             "top_host_ops": top_host_ops,
         },
         "device_gaps": gap_rows,
-        "correlated_calls": [],
+        "correlated_calls": correlated_calls,
         "limitations": limitations,
         "query_elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
     }

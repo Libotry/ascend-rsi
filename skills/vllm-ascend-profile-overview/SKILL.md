@@ -18,7 +18,7 @@ description: 汇总既有 vLLM-Ascend profiling 的冻结窗口、设备活动�
 1. 保持同一 context_hash、WindowSet、Rank/role scope 和 metric version。无窗口不猜稳态；可靠边界冲突请用户选，或显式确认 full-range。
 2. 调公共入口 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name overview`。只消费登记 Observation，不手写 SQL/新解析器。
 3. 列实际范围、phase（declared/verified/unknown）、版本来源、输入能力、Rank 完整性和时钟关系。全范围可能含 warmup/编译/Prefill/Decode，不能当稳定 Decode。
-4. 对可用 device_task 事件列 window/span/busy union/activity sum、窗口/观测跨度两种未覆盖、可解释的 compute/comm/overlap/exposed 与 fused/unknown。sum 可大于 span，不能作占用率；聚合 CSV 无区间能力就不填这些指标。
+4. 对可用 device_task 事件列 window/span/busy union/activity sum、窗口/观测跨度两种未覆盖、可解释的 compute/comm/overlap/exposed 与 fused/unknown。引擎同时产出语义块归类（Attention / MoE / MLP·GEMM / Norm / 通信 / Layout·Cast 等，校验 100% 活动守恒）及“端到端 → 阶段（MSTX/PyTorch API/StepTraceTime/语义块）→ 稳态 Step（需 ≥3 步才拆分热身与稳态 CV/P50/P99，支持 `--anchor` 锚点覆盖）”拆解。sum 可大于 span，不能作占用率；聚合 CSV 无区间能力就不填这些指标。
 5. 按 shape/dtype/format 变体列 Top-N 工作量与次数/合法分布。未知字段保持 null；只计完整调用分布；不把 DB+CSV 双计，不把 Host 父区间和 Device 任务相加。
 6. 每个数字绑定 Observation、metric_definition、scope、source locator、coverage；缺字段写未知，完整覆盖且无事件才为 0。
 

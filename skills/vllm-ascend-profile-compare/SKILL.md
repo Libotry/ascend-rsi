@@ -16,15 +16,15 @@ description: 只读离线对比两次既有 Ascend/vLLM-Ascend profiling Run（�
 1. 确认 `RUN_A`（baseline）与 `RUN_B`（candidate）均已通过 `prepare`（建议均已 `finalize`，若涉及 Host 侧对比则两侧先各自完成同 Rank 的 `correlate`），且目标输出目录 `OUT` 为独立新目录（不与两侧目录相同或嵌套）。
 2. 调用唯一入口：
    ```bash
-   python <P>/shared/scripts/analyze.py compare --baseline RUN_A --candidate RUN_B --output OUT
+   python <P>/shared/scripts/analyze.py compare --baseline RUN_A --candidate RUN_B --output OUT [--strict]
    ```
 3. **公平可比性门禁（必须如实报告）**：
-   - 核对两侧 `context_hash`、Rank 集合、主机名、窗口选择类型（如 `steps` vs `full_range`）及能力覆盖；
-   - 若 Rank 数量不同、主机名变化（按 `rank_id` 后缀对齐）或窗口类型不一致，自动降级 `analysis_quality=limited` 并在报告顶部显著列出 `comparability_warnings`，绝不把不可比样本包装成“加速 X%”。
+   - 核对两侧 `context_hash`、`input_signature`（可在请求中声明）、`phase`、Rank 集合、主机名、窗口选择类型（如 `steps` vs `full_range`）及能力覆盖；
+   - 若 Rank 数量不同、主机名变化（按 `rank_id` 后缀对齐）或窗口类型不一致，自动降级 `analysis_quality=limited` 并在报告顶部显著列出 `comparability_warnings`；传入 `--strict` 时若存在不可比阻塞项或缺失 `input_signature`，标记 `comparable=false` 并返回退出码 `3`，绝不把不可比样本包装成“加速 X%”。
 4. **多维变化解读**：
    - 整步最慢卡跨度（端到端步长代理）与平均 `device_busy_union` / `compute_union` / `comm_union` / `exposed_comm` / `uncovered_observed` 变化；
    - 两侧均含显存数据时输出峰值 Allocated / Reserved 变化；两侧均含 `correlate` 时输出 Host `cpu_op` 累计耗时变化；
-   - 输出 Top 显著变快与 Top 显著变慢/新增算子。
+   - 按 `(kind, name, shape, dtype, format)` 保留算子变体粒度输出 Top 显著变快与 Top 显著变慢/新增算子（不把不同 Shape 的同名算子混在一起）。
 
 ## 交付
 

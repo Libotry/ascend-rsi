@@ -94,6 +94,26 @@ class CorrelateUnitTests(unittest.TestCase):
         names = [c["name"] for c in gap["top_host_contributors"]]
         self.assertIn("model.py(10): slow_prep", names)
         self.assertIn("aten::item", names)
+        self.assertEqual(len(res["correlated_calls"]), 2)
+
+    def test_chrome_trace_flow_links_host_op_and_call_stack(self):
+        trace = self.root / "trace_calls.json"
+        trace.write_text(json.dumps([
+            {"ph": "X", "cat": "cpu_op", "name": "aten::linear", "ts": 100.0, "dur": 400.0, "tid": 7, "args": {"Call stack": "layer.py(88): forward"}},
+            {"ph": "s", "cat": "async_npu", "id": "flow_9", "ts": 250.0, "tid": 7},
+            {"ph": "f", "cat": "async_npu", "id": "flow_9", "ts": 1250.0},
+        ]), encoding="utf-8")
+        res = correlate_trace(
+            trace, [(1_250_000, 1_500_000)],
+            rank_key="node:0", window_id="w0", start_ns=0, end_ns=2_000_000, min_gap_ms=0.5,
+        )
+        self.assertEqual(len(res["correlated_calls"]), 1)
+        call = res["correlated_calls"][0]
+        self.assertEqual(call["source"], "flow_correlation")
+        self.assertEqual(call["flow_id"], "flow_9")
+        self.assertAlmostEqual(call["launch_latency_ms"], 1.0, places=3)
+        self.assertEqual(call["host_op"]["name"], "aten::linear")
+        self.assertIn("layer.py(88): forward", call["host_op"]["call_stack"])
 
     def test_cli_prepare_correlate_finalize_and_immutable_guard(self):
         pt = self.root / "nodeX_999_20251105_ascend_pt"

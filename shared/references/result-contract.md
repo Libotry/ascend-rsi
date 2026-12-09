@@ -9,8 +9,8 @@
 | 命令约定 | 动作与停止条件 |
 |---|---|
 | `doctor --package-root P` | 探测资产/版本/支持矩阵；缺依赖只报告，不安装 |
-| `inspect --input PATH --output OUT` | 输入可重复，只盘点能力；不要求窗口，不生成因果结论 |
-| `prepare --request FILE` | 冻结 context/plan/facts；缺窗口返回 NEEDS_WINDOW；不能自行 full-range |
+| `inspect --input PATH --output OUT [--hash-sources]` | 输入可重复，只盘点能力；可选 `--hash-sources` 在预算内计算 SHA-256；不要求窗口，不生成因果结论 |
+| `prepare --request FILE [--chip M] [--hash-sources]` | 冻结 context/plan/facts（联动同机 `clock_relation`、可选源 SHA-256）；缺窗口返回 NEEDS_WINDOW；不能自行 full-range |
 | `topic --run-dir RUN --name TOPIC` | TOPIC 为 overview/compute/communication/schedule/memory，产生确定性事实/候选 |
 | `correlate --run-dir RUN [--rank R] [--min-gap-ms N]` | 在冻结窗口内对指定 Rank 做只读 Host↔Device 关联（SQLite DB 或流式 `trace_view.json`），定位设备空窗与下发时延；`finalize` 前写入 `RUN/correlations/` 自动并入三件套，已提交 Run 仅允许 `--output FILE` 只读导出 |
 | `dag --run-dir RUN [--rank R] [--output FILE]` | 在冻结窗口内构建同流 FIFO + 显式跨流 Event 同步边的多流 DAG 关键路径，并检测 ACLGraph 重复任务重放；`finalize` 前写入 `RUN/dags/` 并入三件套 |
@@ -25,8 +25,8 @@ Request 最小含 input_roots、独立 output_root、goal；goal=validate/overvi
 
 - Facts 是脚本提供的 Observation：定量值、定义、单位、覆盖、证据定位，不允许 LLM 自创或修改数字。
 - TopicResult 只引用/投影已登记 Observation；共享 context_hash 与 scope。checks 逐项保留 check_id、required、status、reason_codes、capability_refs、coverage；缺能力不能删除用户必需 check 来制造完成。
-- Finding 必需标识、kind、claim_code、summary、observation_refs、scope、confidence（理由）、verification_state、counter_evidence、next_checks。
-- `kind=fact` / observed：可复算观测。`kind=hypothesis` / supported 或 unverified：原因解释；supported 不是实验确认。`kind=recommendation` / unverified：只建议未来补证，不执行。
+- Finding 必需标识、kind、claim_code、summary、observation_refs、scope、confidence（理由）、verification_state、supporting_evidence（supported 时必填）、counter_evidence、next_checks。
+- `kind=fact` / observed：可复算观测。`kind=hypothesis` / supported 或 unverified：原因解释；`supported` **仅在至少 2 类独立证据源（`supporting_evidence` 含 >=2 种不同来源类别）与同 scope 已登记 `observation_refs` 同时满足时放行**，且仍不是实验/实机确认。`kind=recommendation` / unverified：只建议未来补证，不执行。
 - 所有量化陈述引用 Observation，保留 source/table/row 或 event locator；模型不得手算新百分比、估 FLOPs、套峰值。需要新数值时请求公共底座的已支持检查，未实现则明确未知。
 - 不存在的引用、越 scope 引用、循环自证、未登记数值均拒绝。不能声称已运行 NPU、已验证 CPU/网络根因、优化完成或提升 X%。
 

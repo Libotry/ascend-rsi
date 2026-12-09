@@ -10,9 +10,9 @@ import unittest
 import zipfile
 
 from ascend_rsi.advisor_roofline import compute_roofline, parse_advisor_xlsx
-from ascend_rsi.dag import analyze_dag_sqlite
+from ascend_rsi.dag import analyze_dag_events, analyze_dag_sqlite
 from ascend_rsi.engine import EngineError, collect
-from ascend_rsi.patterns import scan_stream_patterns, segment_timeline
+from ascend_rsi.patterns import scan_compute_diagnostics, scan_stream_patterns, segment_timeline
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -188,9 +188,65 @@ class AdvancedCapabilityTests(unittest.TestCase):
         self.assertEqual(dg["stream_count"], 2)
         self.assertEqual(dg["explicit_cross_stream_edges"], 1)
         self.assertTrue(dg["aclgraph_replay"]["replay_detected"])
-        # Critical path goes Stream 0 MatMul (5ms) -> Record (0.1ms) -> cross-edge -> Stream 1 Wait (0.1ms) -> AllReduce (10ms) = 15.2ms
+        # Critical path goes Stream 0 MatMul (5ms) -> Record (0.1ms) -> cross-edge -> Stream 1 Wait (0.1ms) -> AllReduce (10ms) = 15.2ms exec;
+        # Stream 0 wall span including the 10.9ms gap to replay 2 is 21.0ms; FIFO-only exec is 10.1ms so cross-edge delta is 5.1ms.
         self.assertEqual(dg["critical_path"]["cross_stream_hops"], 1)
         self.assertAlmostEqual(dg["critical_path"]["exec_duration_ms"], 15.2, places=2)
+        self.assertAlmostEqual(dg["critical_path"]["wall_duration_ms"], 21.0, places=2)
+        self.assertAlmostEqual(dg["critical_path"]["cross_stream_exec_delta_ms"], 5.1, places=2)
+
+    def test_advisor_top_findings_batched_gemm_mfu_and_compute_diagnostics(self):
+        xlsx = self.root / "mstt_advisor_test.xlsx"
+        _make_minimal_xlsx(xlsx, {
+            "AICPU Issues": [
+                ["Problem", "Duration(us)", "Suggestion"],
+                ["NonZero", "4500", "Avoid NonZero"],
+                ["Unique", "500", "Avoid Unique"],
+            ],
+        })
+        adv = parse_advisor_xlsx({"path": str(xlsx), "source_id": "s1", "relative_locator": "mstt_advisor_test.xlsx", "rank_key": "n:0"})
+        self.assertIsNotNone(adv)
+        self.assertEqual(adv["top_findings"][0]["title"], "NonZero")
+        self.assertAlmostEqual(adv["top_findings"][0]["time_impact_ms"], 4.5, places=2)
+        self.assertEqual(adv["top_findings"][0]["suggestion"], "Avoid NonZero")
+
+        rf = compute_roofline([
+            {"kind": "compute", "name": "BatchMatMul", "shape": '"4,32,2048;4,2048,4096"', "dtype": "FLOAT16;FLOAT16;FLOAT16", "count": 2, "duration_ns": 2_000_000},
+        ], chip_name="910B3")
+        self.assertEqual(rf["status"], "ok")
+        self.assertEqual(rf["items"][0]["roofline_status"], "nominal_reference")
+        self.assertEqual(rf["items"][0]["shape"], "128x2048x4096")
+        self.assertIsNotNone(rf["aggregate_gemm_mfu_pct"])
+
+        diag = scan_compute_diagnostics([
+            {"rank_key": "n:0", "activity": "device", "kind": "compute", "name": "NonZero", "start_ns": 0, "end_ns": 500_000, "dtype": "FLOAT64", "shape": '"4"', "pmu": {"core": "AI_CPU"}},
+            {"rank_key": "n:0", "activity": "device", "kind": "compute", "name": "hcom_sched", "start_ns": 500_000, "end_ns": 600_000, "dtype": "INT64", "shape": '"1"', "pmu": {"core": "AI_CPU"}},
+            {"rank_key": "n:0", "activity": "device", "kind": "compute", "name": "MatMul", "start_ns": 600_000, "end_ns": 700_000, "dtype": "FLOAT16", "shape": '"1,64"', "pmu": {"core": "AI_CORE", "block_dim": 4, "aic_mte2_ratio": 0.85, "aic_mac_ratio": 0.15}},
+            {"rank_key": "n:0", "activity": "device", "kind": "compute", "name": "MatMul", "start_ns": 700_000, "end_ns": 800_000, "dtype": "FLOAT16", "shape": '"2,64"', "pmu": {"core": "AI_CORE"}},
+            {"rank_key": "n:0", "activity": "device", "kind": "compute", "name": "MatMul", "start_ns": 800_000, "end_ns": 900_000, "dtype": "FLOAT16", "shape": '"4,64"', "pmu": {"core": "AI_CORE"}},
+            {"rank_key": "n:0", "activity": "device", "kind": "compute", "name": "MatMul", "start_ns": 900_000, "end_ns": 1_000_000, "dtype": "FLOAT16", "shape": '"8,64"', "pmu": {"core": "AI_CORE"}},
+        ])
+        d0 = diag["by_rank"]["n:0"]
+        self.assertEqual(d0["aicpu_fallbacks"][0]["name"], "NonZero")
+        self.assertEqual(d0["hccl_schedule_aicpu_count"], 1)
+        self.assertEqual(d0["double_dtype_fallbacks"][0]["name"], "NonZero")
+        self.assertEqual(d0["dynamic_shape_candidates"][0]["distinct_shapes"], 4)
+        self.assertEqual(d0["low_block_dim_ops"][0]["min_block_dim"], 4)
+        self.assertEqual(d0["mte2_bound_hints"][0]["name"], "MatMul")
+
+        # Heuristic text DAG replay motifs
+        evs = []
+        for i in range(3):
+            base = i * 300_000
+            evs.extend([
+                {"activity": "device", "kind": "compute", "stream_id": "0", "name": "Norm", "start_ns": base, "end_ns": base + 50_000},
+                {"activity": "device", "kind": "compute", "stream_id": "0", "name": "MatMul", "start_ns": base + 50_000, "end_ns": base + 150_000},
+                {"activity": "device", "kind": "compute", "stream_id": "0", "name": "Add", "start_ns": base + 150_000, "end_ns": base + 200_000},
+            ])
+        ev_dag = analyze_dag_events(evs, trace_path=None, rank_key="n:0", window_id="w", start_ns=0, end_ns=1_000_000)
+        self.assertFalse(ev_dag["aclgraph_replay"]["replay_detected"])
+        self.assertTrue(ev_dag["aclgraph_replay"]["heuristic_replay_suspected"])
+        self.assertEqual(ev_dag["aclgraph_replay"]["max_repeated_3op_motif"], 3)
 
     def test_cli_chip_roofline_and_dag_end_to_end(self):
         src = self.root / "input"; src.mkdir()
@@ -222,6 +278,92 @@ class AdvancedCapabilityTests(unittest.TestCase):
         ext = self.root / "dag_ext.json"
         self.assertEqual(self.call("dag", "--run-dir", run, "--output", ext).returncode, 0)
         self.assertTrue(ext.exists())
+
+    def test_roofline_custom_chip_grouped_gemm_attention_and_compute_supported(self):
+        hotspots = [
+            {"kind": "compute", "name": "MatMulV2", "shape": '"128,4096;4096,4096"', "dtype": "FLOAT16;FLOAT16", "count": 4, "duration_ns": 1_000_000},
+            {"kind": "compute", "name": "GroupedMatmul", "shape": '"4,8,1024;4,1024,2048"', "dtype": "FLOAT16;FLOAT16;FLOAT16", "count": 4, "duration_ns": 1_000_000},
+            {"kind": "compute", "name": "FlashAttentionScore", "shape": '"2,1024,16,128;2,1024,16,128;2,1024,16,128"', "dtype": "FLOAT16;FLOAT16;FLOAT16", "count": 2, "duration_ns": 2_000_000},
+        ]
+        rf_910b2c = compute_roofline(hotspots, chip_name="910B2C")
+        self.assertEqual(rf_910b2c["status"], "ok")
+        self.assertEqual(rf_910b2c["chip"], "910B2C")
+
+        rf = compute_roofline(hotspots, chip_name="CUSTOM:752:3200:1504")
+        self.assertEqual(rf["status"], "ok")
+        self.assertEqual(rf["chip"], "CUSTOM:752:3200:1504")
+        gmm = next(i for i in rf["items"] if i["name"] == "GroupedMatmul")
+        self.assertEqual(gmm["roofline_status"], "nominal_reference")
+        self.assertEqual(gmm["op_class"], "grouped_gemm")
+        attn = next(i for i in rf["items"] if i["name"] == "FlashAttentionScore")
+        self.assertEqual(attn["roofline_status"], "nominal_reference")
+        self.assertEqual(attn["op_class"], "attention")
+        self.assertIsNotNone(rf["aggregate_gemm_mfu_pct"])
+        self.assertIsNotNone(rf["aggregate_compute_mfu_pct"])
+
+        # End-to-end compute topic supported Finding (kernel AICPU fallback + Advisor AICPU Issues)
+        src = self.root / "src_comp_sup"
+        src.mkdir()
+        (src / "kernel_details.csv").write_text(
+            "Step Id,Name,Type,Accelerator Core,Start Time(us),Duration(us),Input Shapes,Input Data Types,aic_mte2_ratio,Block Dim\n"
+            '1,MatMulV2,MatMul,AI_CORE,100,1000,"128,4096;4096,4096","FLOAT16;FLOAT16",0.1,32\n'
+            '1,FlashAttentionScore,FlashAttentionScore,AI_CORE,1200,2000,"2,1024,16,128;2,1024,16,128;2,1024,16,128","FLOAT16;FLOAT16;FLOAT16",0.2,32\n'
+            '1,NonZero,NonZero,AI_CPU,3500,5000,"128","INT64",0.0,1\n',
+            encoding="utf-8",
+        )
+        _make_minimal_xlsx(src / "mstt_advisor_comp.xlsx", {
+            "AICPU Issues": [["Problem", "Duration(us)", "Suggestion"], ["NonZero", "5000", "Avoid NonZero"]],
+        })
+        run = self.root / "run_comp_sup"
+        req = self.root / "req_comp_sup.json"
+        req.write_text(json.dumps({
+            "input_roots": [str(src)], "output_root": str(run),
+            "goal": "compute", "window_selection": {"kind": "steps", "steps": ["1"]},
+        }), encoding="utf-8")
+        self.assertEqual(self.call("prepare", "--request", req, "--chip", "CUSTOM:752:3200").returncode, 0)
+        self.assertEqual(self.call("topic", "--run-dir", run, "--name", "compute").returncode, 0)
+        tcomp = json.loads((run / "topics" / "compute.json").read_text(encoding="utf-8"))
+        aicpu_findings = [f for f in tcomp["findings"] if f["claim_code"] == "AICPU_COMPUTE_FALLBACK"]
+        self.assertTrue(aicpu_findings)
+        self.assertEqual(aicpu_findings[0]["verification_state"], "supported")
+        self.assertGreaterEqual(len(aicpu_findings[0]["supporting_evidence"]), 2)
+        self.assertEqual(self.call("finalize", "--run-dir", run).returncode, 0)
+        summ = (run / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("匹配计算算子聚合 MFU", summ)
+        self.assertIn("attention", summ)
+
+    def test_schedule_topic_integrates_dag_and_breakdown(self):
+        db = self.root / "sched_dag.db"
+        with closing(sqlite3.connect(db)) as con:
+            con.execute("CREATE TABLE STRING_IDS(id INTEGER, value TEXT)")
+            con.executemany("INSERT INTO STRING_IDS VALUES(?,?)", [
+                (1, "MatMul"), (2, "Event_Record"), (3, "Event_Wait"), (4, "hcom_allReduce"),
+            ])
+            con.execute("CREATE TABLE COMPUTE_TASK_INFO(globalTaskId INTEGER, name INTEGER)")
+            con.executemany("INSERT INTO COMPUTE_TASK_INFO VALUES(?,?)", [(1, 1), (2, 2), (3, 3), (4, 4)])
+            con.execute("CREATE TABLE TASK(startNs INTEGER, endNs INTEGER, streamId INTEGER, globalTaskId INTEGER, taskType INTEGER, eventId INTEGER)")
+            con.executemany("INSERT INTO TASK VALUES(?,?,?,?,?,?)", [
+                (0, 5_000_000, 0, 1, 1, None),
+                (5_000_000, 5_100_000, 0, 2, 2, 99),
+                (5_200_000, 5_300_000, 1, 3, 3, 99),
+                (5_300_000, 15_300_000, 1, 4, 4, None),
+                (16_000_000, 21_000_000, 0, 1, 1, None),
+            ])
+            con.commit()
+        run = self.root / "run_sched_dag"
+        req = self.root / "req_sched_dag.json"
+        req.write_text(json.dumps({
+            "input_roots": [str(db)], "output_root": str(run),
+            "goal": "schedule", "window_selection": {"kind": "full_range", "confirmation": "explicit"},
+        }), encoding="utf-8")
+        self.assertEqual(self.call("prepare", "--request", req).returncode, 0)
+        self.assertEqual(self.call("dag", "--run-dir", run).returncode, 0)
+        self.assertEqual(self.call("topic", "--run-dir", run, "--name", "schedule").returncode, 0)
+        tsched = json.loads((run / "topics" / "schedule.json").read_text(encoding="utf-8"))
+        sup = {f["claim_code"] for f in tsched["findings"] if f["verification_state"] == "supported"}
+        self.assertIn("CROSS_STREAM_SYNC_CRITICAL_PATH", sup)
+        self.assertIn("ACLGRAPH_REPLAY_DETECTED", sup)
+        self.assertEqual(self.call("finalize", "--run-dir", run).returncode, 0)
 
 
 if __name__ == "__main__":

@@ -87,8 +87,11 @@ def build_dag_critical_path(
             if indeg[v] == 0:
                 queue.append(v)
 
-    # Longest-path DP weighted by actual kernel execution duration (with optional edge wait tracked separately).
+    # Longest-path DP weighted by execution duration, plus wall-span DP (including edge gaps)
+    # and FIFO-only baseline to quantify cross-stream sync impact.
     dp_exec = [nodes[i]["end_ns"] - nodes[i]["start_ns"] for i in range(n)]
+    dp_wall = [nodes[i]["end_ns"] - nodes[i]["start_ns"] for i in range(n)]
+    dp_fifo = [nodes[i]["end_ns"] - nodes[i]["start_ns"] for i in range(n)]
     parent: list[tuple[int, str, int] | None] = [None] * n
     for u in topo:
         for v, ekind, egap in adj[u]:
@@ -97,6 +100,13 @@ def build_dag_critical_path(
             if cand > dp_exec[v]:
                 dp_exec[v] = cand
                 parent[v] = (u, ekind, egap)
+            cand_wall = dp_wall[u] + egap + vdur
+            if cand_wall > dp_wall[v]:
+                dp_wall[v] = cand_wall
+            if ekind == "stream_fifo":
+                cand_fifo = dp_fifo[u] + vdur
+                if cand_fifo > dp_fifo[v]:
+                    dp_fifo[v] = cand_fifo
 
     end_node = max(range(n), key=lambda i: dp_exec[i])
     path_idxs = []
@@ -154,6 +164,8 @@ def build_dag_critical_path(
         op["duration_ms"] = _ms(op["duration_ns"])
 
     cp_exec_ns = dp_exec[end_node]
+    cp_wall_ns = max(dp_wall)
+    fifo_exec_ns = max(dp_fifo)
     span_ns = max(end_ns - start_ns, 1)
     return {
         "schema_version": DAG_SCHEMA,
@@ -170,6 +182,9 @@ def build_dag_critical_path(
             "node_count": len(path_idxs),
             "cross_stream_hops": cross_on_cp,
             "exec_duration_ms": _ms(cp_exec_ns),
+            "wall_duration_ms": _ms(cp_wall_ns),
+            "without_cross_stream_exec_ms": _ms(fifo_exec_ns),
+            "cross_stream_exec_delta_ms": _ms(max(0, cp_exec_ns - fifo_exec_ns)),
             "edge_gap_ms": _ms(gap_ns),
             "exec_share_of_window_pct": round(cp_exec_ns * 100.0 / span_ns, 2),
             "breakdown_ms": {
@@ -381,9 +396,16 @@ def analyze_dag_events(
         for a, b, c in zip(seq, seq[1:], seq[2:]):
             subgraphs[(sid, a["name"], b["name"], c["name"])] += 1
     max_sub = max(subgraphs.values(), default=0)
+    top_motifs = [
+        {"stream_id": k[0], "ops": [k[1], k[2], k[3]], "count": cnt}
+        for k, cnt in subgraphs.most_common(5)
+        if cnt >= 2
+    ]
     replay_info = {
         "replay_detected": False,  # Text CSV lacks explicit ACLGraph capture/model replay IDs; report repeated layers neutrally
+        "heuristic_replay_suspected": max_sub >= 3,
         "max_repeated_3op_motif": max_sub,
+        "top_repeated_3op_motifs": top_motifs,
         "observed_record_event_ops": record_event_count,
         "observed_wait_event_ops": wait_event_count,
     }

@@ -23,6 +23,7 @@ TOPICS = ("overview", "compute", "communication", "schedule", "memory")
 COMPREHENSIVE_TOPICS = ("overview", "compute", "communication", "schedule")
 STATUSES = {"completed", "limited", "insufficient_data", "unsupported", "not_applicable", "failed", "not_requested"}
 DEFAULT_BUDGETS = {"max_files": 10000, "max_depth": 8, "max_rows": 1000000, "max_total_rows": 4000000, "timeout_s": 300}
+DEFAULT_HASH_BUDGET = 256 * 1024 * 1024
 
 
 class Error(Exception):
@@ -143,11 +144,26 @@ def request(value):
     chip = value.get("chip")
     if chip is not None and (not isinstance(chip, str) or not chip.strip()):
         raise Error("INVALID_REQUEST", "chip must be a nonempty chip preset string (e.g. 910B3)", 2)
+    input_sig = value.get("input_signature")
+    if input_sig is not None and (not isinstance(input_sig, str) or not input_sig.strip()):
+        raise Error("INVALID_REQUEST", "input_signature must be a nonempty string", 2)
+    anchor = value.get("anchor")
+    if anchor is not None and (not isinstance(anchor, str) or not anchor.strip()):
+        raise Error("INVALID_REQUEST", "anchor must be a nonempty string", 2)
+    hash_sources = value.get("hash_sources", False)
+    if not isinstance(hash_sources, bool):
+        raise Error("INVALID_REQUEST", "hash_sources must be boolean", 2)
     req_out = {"schema_version": "va-profile-request/1.0", "input_roots": [str(p) for p in roots], "output_root": str(out),
                "goal": goal, "topics": topics, "window_selection": selection, "budgets": budgets, "top_n": top_n,
                "phase": value.get("phase", "unknown"), "privacy": privacy, "expected_ranks": value.get("expected_ranks")}
     if chip is not None:
         req_out["chip"] = chip.strip()
+    if input_sig is not None:
+        req_out["input_signature"] = input_sig.strip()
+    if anchor is not None:
+        req_out["anchor"] = anchor.strip()
+    if hash_sources:
+        req_out["hash_sources"] = True
     return req_out
 
 
@@ -168,9 +184,47 @@ def extract(run, req):
     return load(run / "worker-result.json")
 
 
-def observations(summary, sources):
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def hash_sources_in_bundle(sources: list[dict], max_hash_bytes: int = DEFAULT_HASH_BUDGET) -> tuple[str, list[str]]:
+    """Compute bounded SHA-256 source hashes when --hash-sources is requested."""
+    hashed_bytes = 0
+    hashed_count = 0
+    skipped_budget = 0
+    for src in sorted(sources, key=lambda s: str(s.get("path", ""))):
+        p = Path(src["path"])
+        if not p.is_file():
+            src["identity_strength"] = "metadata"
+            continue
+        sz = int(src.get("size_bytes") or p.stat().st_size)
+        if hashed_bytes + sz > max_hash_bytes:
+            src["identity_strength"] = "metadata"
+            skipped_budget += 1
+            continue
+        src["sha256"] = _file_sha256(p)
+        src["identity_strength"] = "sha256"
+        hashed_bytes += sz
+        hashed_count += 1
+    if skipped_budget:
+        strength = "sha256_partial" if hashed_count else "metadata"
+        return strength, [f"HASH_SOURCES_BUDGET_EXCEEDED: skipped {skipped_budget} source(s) beyond {max_hash_bytes} byte hash budget (hashed {hashed_bytes} bytes)"]
+    return ("sha256" if hashed_count else "metadata"), []
+
+
+def observations(summary, sources, ancillary=None):
     out = []
+    win_by_rank = {}
     for row in (summary or {}).get("rows", []):
+        win_by_rank.setdefault(str(row.get("rank_key")), row.get("window_id"))
         scope = {k: row.get(k) for k in ("rank_key", "window_id")}
         for k, v in row.items():
             if k.endswith("_ns") or k.endswith("_count"):
@@ -180,6 +234,24 @@ def observations(summary, sources):
                             "source_refs": [{"source_id": x["source_id"], "locator": {"kind": "window_filter", **scope}} for x in sources],
                             "method": "rank-local half-open intervals; clipped calls excluded from distributions",
                             "limitations": ["MISSING_OR_AMBIGUOUS_EVIDENCE"] if v is None else []})
+    mem_rec = (ancillary or {}).get("memory_reconciliation") or {}
+    for rk, rec in sorted((mem_rec.get("by_rank") or {}).items()):
+        scope = {"rank_key": rk, "window_id": win_by_rank.get(rk, "ancillary")}
+        for mk in ("p0_p1_peak_allocated_mb", "p0_p1_peak_reserved_mb", "allocator_fragmentation_mb", "unreleased_persistent_mb"):
+            val = rec.get(mk)
+            if val is not None:
+                out.append({
+                    "schema_version": "va-profile-observation/1.0",
+                    "observation_id": "O-" + digest([scope, mk])[:16],
+                    "metric_definition_id": "va-profile/1." + mk,
+                    "value": round(float(val), 3),
+                    "unit": "MB",
+                    "scope": scope,
+                    "coverage": {"completeness": "unknown"},
+                    "source_refs": [{"source_id": x["source_id"], "locator": {"kind": "memory_ancillary", **scope}} for x in sources[:8]],
+                    "method": "non-overlapping P0-P4 offline memory accounting reference",
+                    "limitations": [],
+                })
     return out
 
 
@@ -200,17 +272,26 @@ def prepare(req, resume=False):
         save(run / "request.json", req)
         data = extract(run, req)
         bundle = data["bundle"]
+        hash_notes = []
+        source_identity = "metadata"
+        if req.get("hash_sources"):
+            source_identity, hash_notes = hash_sources_in_bundle(bundle["sources"])
         save(run / "inventory.json", bundle)
         save(run / "capabilities.json", bundle.get("capabilities", {}))
         if req["goal"] != "validate" and not req["window_selection"].get("kind") and bundle.get("event_count"):
             save(run / "checkpoint.json", {"stage": "awaiting_window"})
             raise Error("NEEDS_WINDOW", "select steps/time_range or explicitly confirm full_range", 3)
-        all_limitations = list(dict.fromkeys([*bundle.get("limitations", []), *((data.get("summary") or {}).get("limitations") or [])]))
+        all_limitations = list(dict.fromkeys([*bundle.get("limitations", []), *hash_notes, *((data.get("summary") or {}).get("limitations") or [])]))
+        anc_clock = ((bundle.get("ancillary") or {}).get("clock_alignment") or {}).get("clock_alignment_scope")
+        clock_rel = anc_clock if anc_clock in {"same_node_verified", "same_node_only_cross_node_unaligned"} else "unknown"
         context = {"schema_version": "va-profile-context/1.0", "sources": bundle["sources"], "ranks": bundle.get("ranks", []),
                    "capabilities": bundle.get("capabilities", {}), "window_selection": req["window_selection"], "phase": req["phase"],
                    "definitions_version": "1.0", "limitations": all_limitations, "framework": {"value": "vllm-ascend", "source": "user_scope"},
-                   "versions": {"package": __version__}, "clock_relation": "unknown", "summary": data.get("summary")}
-        obs = observations(data.get("summary"), bundle["sources"])
+                   "versions": {"package": __version__}, "clock_relation": clock_rel, "source_identity": source_identity,
+                   "summary": data.get("summary")}
+        if req.get("input_signature"):
+            context["input_signature"] = req["input_signature"]
+        obs = observations(data.get("summary"), bundle["sources"], bundle.get("ancillary"))
         context["observations_hash"] = digest(obs)
         context["context_hash"] = digest(context)
         context["run_id"] = run.name
@@ -229,6 +310,8 @@ def verify_sources(context):
         p = Path(source["path"]); st = p.stat()
         if st.st_size != source["size_bytes"] or str(st.st_mtime_ns) != str(source["mtime_ns"]):
             raise Error("SOURCE_CHANGED", "source metadata changed; create a new run")
+        if source.get("sha256") and _file_sha256(p) != source["sha256"]:
+            raise Error("SOURCE_CHANGED", "source content hash changed; create a new run")
 
 
 def _useful_evidence(context, inv):
@@ -242,10 +325,23 @@ def _useful_evidence(context, inv):
     return bool(available_rows), bool(useful_aggregates)
 
 
+def _find_obs(obs, rank_key, *metric_suffixes):
+    for sfx in metric_suffixes:
+        for ob in obs:
+            if (ob.get("scope") or {}).get("rank_key") == rank_key and ob.get("metric_definition_id", "").endswith(sfx) and ob.get("value") is not None:
+                return ob
+    for ob in obs:
+        if (ob.get("scope") or {}).get("rank_key") == rank_key and ob.get("value") is not None:
+            return ob
+    return None
+
+
 def topic_result(run, name):
     context = load(run / "context.json"); verify_sources(context)
     inv = load(run / "inventory.json"); obs = load(run / "observations.json")
     has_timeline, has_aggregate = _useful_evidence(context, inv)
+    caps = context.get("capabilities", {})
+    anc = inv.get("ancillary") or {}
     reasons = []; findings = []
     if name == "overview":
         if has_timeline:
@@ -255,49 +351,320 @@ def topic_result(run, name):
         else:
             status = "insufficient_data"; reasons.append("NO_TIMED_OR_NUMERIC_EVIDENCE")
     elif name == "compute":
-        reasons.append("BOUND_REQUIRES_VERIFIED_PMU_AND_PEAK")
         if has_timeline or has_aggregate:
-            status = "limited"
-            if not has_timeline:
-                reasons.append("AGGREGATE_ONLY_NO_TIMELINE")
+            cd_by_rank = (anc.get("compute_diagnostics") or {}).get("by_rank") or {}
+            rf = anc.get("roofline") or {}
+            has_pmu = bool(caps.get("pmu"))
+            for rk, cd in sorted(cd_by_rank.items()):
+                ob = _find_obs(obs, rk, "compute_union_ns", "device_busy_union_ns")
+                if not ob:
+                    continue
+                if cd.get("aicpu_fallbacks"):
+                    state = "supported" if has_pmu else "unverified"
+                    findings.append({
+                        "finding_id": f"F-AICPU-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "AICPU_COMPUTE_FALLBACK",
+                        "summary": f"Observed {len(cd['aicpu_fallbacks'])} AI_CPU compute fallback operator(s) (top: {cd['aicpu_fallbacks'][0]['name']}).",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if state == "supported" else "medium", "verification_state": state,
+                        "supporting_evidence": [f"observations:{ob['observation_id']}", "ancillary:compute_diagnostics.aicpu_fallbacks"],
+                        "counter_evidence": [], "next_checks": ["Replace AI_CPU operators or unsupported dtypes with AI_CORE equivalents."],
+                    })
+                if cd.get("mte2_bound_hints"):
+                    supp = [f"observations:{ob['observation_id']}", "ancillary:compute_diagnostics.mte2_bound_hints"]
+                    if rf.get("status") == "ok":
+                        supp.append("ancillary:roofline")
+                    findings.append({
+                        "finding_id": f"F-MTE2-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "MEMORY_BANDWIDTH_MTE2_BOUND",
+                        "summary": f"PMU shows high MTE2 transfer ratio with low MAC ratio on {cd['mte2_bound_hints'][0]['name']}.",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if has_pmu else "medium", "verification_state": "supported" if has_pmu else "unverified",
+                        "supporting_evidence": supp, "counter_evidence": [],
+                        "next_checks": ["Inspect tiling/reuse/fusion opportunities for high-MTE2 kernels."],
+                    })
+                if cd.get("low_block_dim_ops") and has_pmu:
+                    findings.append({
+                        "finding_id": f"F-BDIM-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "LOW_BLOCK_DIM_UTILIZATION",
+                        "summary": f"Recorded AI_CORE kernel(s) running with block_dim < 8 (e.g. {cd['low_block_dim_ops'][0]['name']}).",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high", "verification_state": "supported",
+                        "supporting_evidence": [f"observations:{ob['observation_id']}", "ancillary:compute_diagnostics.low_block_dim_ops"],
+                        "counter_evidence": [], "next_checks": ["Check small tensor shapes or parallel launch grid sizing."],
+                    })
+                if cd.get("dynamic_shape_candidates"):
+                    findings.append({
+                        "finding_id": f"F-DYN-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "DYNAMIC_SHAPE_FRAGMENTATION",
+                        "summary": f"Operator {cd['dynamic_shape_candidates'][0]['name']} ran across {cd['dynamic_shape_candidates'][0]['distinct_shapes']} distinct shapes.",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "medium", "verification_state": "unverified",
+                        "supporting_evidence": [f"observations:{ob['observation_id']}", "ancillary:compute_diagnostics.dynamic_shape_candidates"],
+                        "counter_evidence": [], "next_checks": ["Verify whether distinct shapes come from variable request batch/seq lengths."],
+                    })
+                if (cd.get("cast_transdata_storm") or {}).get("triggered"):
+                    findings.append({
+                        "finding_id": f"F-CAST-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "CAST_TRANSDATA_OVERHEAD",
+                        "summary": f"Detected {cd['cast_transdata_storm']['count']} Cast/TransData/Transpose kernels ({cd['cast_transdata_storm']['share_of_compute_pct']}% of compute).",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "medium", "verification_state": "unverified",
+                        "supporting_evidence": [f"observations:{ob['observation_id']}", "ancillary:compute_diagnostics.cast_transdata_storm"],
+                        "counter_evidence": [], "next_checks": ["Check AMP dtype alignment and contiguous ND layout across layers."],
+                    })
+            if has_timeline and has_pmu and (any(f["verification_state"] == "supported" for f in findings) or rf.get("status") == "ok"):
+                status = "completed"
+            else:
+                status = "limited"
+                reasons.append("BOUND_REQUIRES_VERIFIED_PMU_AND_PEAK")
+                if not has_timeline:
+                    reasons.append("AGGREGATE_ONLY_NO_TIMELINE")
         else:
-            status = "insufficient_data"; reasons.append("NO_TIMED_OR_NUMERIC_EVIDENCE")
+            status = "insufficient_data"; reasons.append("NO_TIMED_OR_NUMERIC_EVIDENCE"); reasons.append("BOUND_REQUIRES_VERIFIED_PMU_AND_PEAK")
     elif name == "communication":
-        caps = context.get("capabilities", {})
-        anc = inv.get("ancillary") or {}
         if not caps.get("communication") and not caps.get("cluster_summary"):
             status = "insufficient_data"; reasons.append("COMMUNICATION_COVERAGE_UNKNOWN")
         elif not has_timeline and not caps.get("cluster_summary") and not anc.get("sqlite_hccl"):
             status = "insufficient_data"; reasons.append("NO_TIMED_OR_NUMERIC_EVIDENCE")
         else:
-            status = "limited"
-            if caps.get("clock_alignment") == "same_node_verified":
-                reasons.append("SAME_NODE_CLOCK_ESTIMATED_NO_PTP")
+            cra = anc.get("cross_rank_attribution") or {}
+            cls = cra.get("classification")
+            if cls in ("slow_rank_host_or_dispatch", "slow_rank_compute", "mixed_straggler_and_link"):
+                target_rk = (cra.get("straggler_ranks") or cra.get("waiter_ranks") or [None])[0]
+                ob = _find_obs(obs, target_rk, "uncovered_observed_ns", "exposed_comm_ns", "observed_span_ns") if target_rk else None
+                if ob:
+                    multi = len(cra.get("supporting_sources") or []) >= 2
+                    findings.append({
+                        "finding_id": f"F-STRAG-{ob['observation_id']}", "kind": "hypothesis",
+                        "claim_code": "COMPUTE_STRAGGLER_CAUSING_WAIT" if cls == "slow_rank_compute" else "SLOW_RANK_WAIT_PROPAGATION",
+                        "summary": f"Cross-rank orthogonal attribution={cls}; stragglers={cra.get('straggler_ranks')}, waiters={cra.get('waiter_ranks')}.",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if multi else "medium",
+                        "verification_state": "supported" if multi else "unverified",
+                        "supporting_evidence": [f"observations:{ob['observation_id']}", *(f"ancillary:{s}" for s in (cra.get("supporting_sources") or []) if s != "summary_rows")],
+                        "counter_evidence": [], "next_checks": ["Inspect straggler rank host/dispatch correlation before tuning collective transport."],
+                    })
+            if cls in ("slow_link_suspected", "mixed_straggler_and_link"):
+                ev0 = (cra.get("slow_link_evidence") or [{}])[0]
+                rk_hint = ev0.get("rank_key") or (obs[0]["scope"]["rank_key"] if obs else None)
+                ob = _find_obs(obs, rk_hint, "comm_union_ns", "observed_span_ns") if rk_hint else None
+                if ob:
+                    multi = len(cra.get("supporting_sources") or []) >= 2
+                    findings.append({
+                        "finding_id": f"F-LINK-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "SLOW_COMMUNICATION_LINK_SUSPECTED",
+                        "summary": f"Low transfer bandwidth suspected on {ev0.get('transport', 'HCCL')} link (bw={ev0.get('bw_gbs', ev0.get('effective_bw_gbs'))} GB/s).",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if multi else "medium",
+                        "verification_state": "supported" if multi else "unverified",
+                        "supporting_evidence": [f"observations:{ob['observation_id']}", *(f"ancillary:{s}" for s in (cra.get("supporting_sources") or []) if s != "summary_rows")],
+                        "counter_evidence": [], "next_checks": ["Compare packet size distribution and effective throughput across links."],
+                    })
+            if caps.get("communication") and any(f["verification_state"] == "supported" for f in findings):
+                status = "completed"
             else:
-                reasons.append("CLOCK_RELATION_UNKNOWN")
-            reasons.append("TRANSPORT_CAUSE_NOT_PROVEN")
+                status = "limited"
+                if caps.get("clock_alignment") == "same_node_verified":
+                    reasons.append("SAME_NODE_CLOCK_ESTIMATED_NO_PTP")
+                else:
+                    reasons.append("CLOCK_RELATION_UNKNOWN")
+                reasons.append("TRANSPORT_CAUSE_NOT_PROVEN")
     elif name == "memory":
-        caps = context.get("capabilities", {})
-        anc = inv.get("ancillary") or {}
         pinfos = anc.get("profiler_info") or []
         if caps.get("memory"):
+            mem_rec = anc.get("memory_reconciliation") or {}
+            by_rank_rec = mem_rec.get("by_rank") or {}
+            mem_recs = anc.get("memory_record") or []
+            mod_mems = anc.get("npu_module_mem") or []
+            op_mems = anc.get("operator_memory") or []
+            ms_mems = anc.get("msmemscope") or []
+            for rk, rec in sorted(by_rank_rec.items()):
+                ob = _find_obs(obs, rk, "p0_p1_peak_reserved_mb", "p0_p1_peak_allocated_mb", "allocator_fragmentation_mb", "unreleased_persistent_mb", "observed_span_ns")
+                if not ob:
+                    continue
+                has_mem_rec = any(m.get("rank_key") == rk for m in mem_recs)
+                has_mod_mem = any(m.get("rank_key") == rk for m in mod_mems)
+                has_op_mem = any(m.get("rank_key") == rk for m in op_mems)
+                has_ms = any(m.get("rank_key") == rk for m in ms_mems)
+                if (rec.get("oom_event_count") or 0) > 0 or (rec.get("curve_trend") == "rising_step" and (rec.get("unreleased_persistent_mb") or 0.0) > 0):
+                    supp = [f"observations:{ob['observation_id']}"]
+                    if has_ms and has_op_mem:
+                        supp.extend([f"msmemscope:{rk}", f"operator_memory:{rk}"])
+                    elif has_ms and has_mem_rec:
+                        supp.extend([f"msmemscope:{rk}", f"memory_record:{rk}"])
+                    multi = len({s.split(":", 1)[0] for s in supp}) >= 2
+                    findings.append({
+                        "finding_id": f"F-MEM-LEAK-{ob['observation_id']}", "kind": "hypothesis",
+                        "claim_code": "MEMORY_OOM_OR_LEAK_CANDIDATE",
+                        "summary": f"Observed {rec.get('oom_event_count', 0)} OOM event(s) / trend={rec.get('curve_trend')} with {rec.get('unreleased_persistent_mb')} MB unreleased.",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if multi else "medium",
+                        "verification_state": "supported" if multi else "unverified",
+                        "supporting_evidence": supp, "counter_evidence": [],
+                        "next_checks": ["Inspect top unreleased allocators and compare baseline vs candidate steady-state steps."],
+                    })
+                frag_pct = rec.get("allocator_fragmentation_pct")
+                frag_mb = rec.get("allocator_fragmentation_mb")
+                if frag_pct is not None and frag_mb is not None and frag_pct >= 25.0 and frag_mb >= 256.0:
+                    supp = [f"observations:{ob['observation_id']}"]
+                    if has_mem_rec and has_mod_mem:
+                        supp.extend([f"memory_record:{rk}", f"npu_module_mem:{rk}"])
+                    elif has_mem_rec and has_ms:
+                        supp.extend([f"memory_record:{rk}", f"msmemscope:{rk}"])
+                    multi = len({s.split(":", 1)[0] for s in supp}) >= 2
+                    findings.append({
+                        "finding_id": f"F-MEM-FRAG-{ob['observation_id']}", "kind": "hypothesis",
+                        "claim_code": "MEMORY_ALLOCATOR_FRAGMENTATION",
+                        "summary": f"Allocator reserved-vs-allocated fragmentation reached {frag_mb:.1f} MB ({frag_pct:.1f}%).",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if multi else "medium",
+                        "verification_state": "supported" if multi else "unverified",
+                        "supporting_evidence": supp, "counter_evidence": [],
+                        "next_checks": ["Distinguish allocator caching headroom from fragmentation using expandable segments or tensor lifetime trace."],
+                    })
+                unrel = rec.get("unreleased_persistent_mb")
+                if unrel is not None and unrel >= 16.0 and not ((rec.get("oom_event_count") or 0) > 0 or rec.get("curve_trend") == "rising_step"):
+                    supp = [f"observations:{ob['observation_id']}"]
+                    if has_op_mem and has_mem_rec:
+                        supp.extend([f"operator_memory:{rk}", f"memory_record:{rk}"])
+                    elif has_ms and has_op_mem:
+                        supp.extend([f"msmemscope:{rk}", f"operator_memory:{rk}"])
+                    multi = len({s.split(":", 1)[0] for s in supp}) >= 2
+                    findings.append({
+                        "finding_id": f"F-MEM-PERSIST-{ob['observation_id']}", "kind": "hypothesis",
+                        "claim_code": "PERSISTENT_UNRELEASED_ALLOCATIONS",
+                        "summary": f"Recorded {unrel:.2f} MB persistent unreleased allocations ({rec.get('unreleased_source')}).",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if multi else "medium",
+                        "verification_state": "supported" if multi else "unverified",
+                        "supporting_evidence": supp,
+                        "counter_evidence": ["Steady-state model weights and pre-allocated KV cache pools normally remain unreleased within one window."],
+                        "next_checks": ["Verify whether persistent allocations match expected weights/KV pool size or grow across steps."],
+                    })
+                res_mb = rec.get("residual_mb")
+                if res_mb is not None and abs(float(res_mb)) >= 64.0:
+                    findings.append({
+                        "finding_id": f"F-MEM-RES-{ob['observation_id']}", "kind": "hypothesis",
+                        "claim_code": "MEMORY_RECONCILIATION_RESIDUAL",
+                        "summary": f"Non-overlapping P0-P4 memory ledger shows residual={res_mb:.1f} MB.",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "low", "verification_state": "unverified",
+                        "supporting_evidence": [f"observations:{ob['observation_id']}"], "counter_evidence": [],
+                        "next_checks": ["Check unrecorded runtime buffers or overlapping module reserved snapshots."],
+                    })
             status = "completed"
         elif pinfos and all(p.get("profile_memory") is False for p in pinfos):
             status = "not_applicable"; reasons.append("PROFILE_MEMORY_DISABLED")
         else:
             status = "insufficient_data"; reasons.append("MEMORY_ARTIFACTS_ABSENT")
     elif name == "schedule":
-        reasons.append("HOST_LAUNCH_CHAIN_REQUIRED")
         if has_timeline:
-            status = "limited"
+            corr_by_rank: dict[str, dict] = {}
+            corr_dir = run / "correlations"
+            if corr_dir.is_dir():
+                for cf in sorted(corr_dir.glob("*.json")):
+                    cdata = load(cf)
+                    if cdata.get("rank_key"):
+                        corr_by_rank[str(cdata["rank_key"])] = cdata
+            dag_by_rank: dict[str, dict] = {}
+            dag_dir = run / "dags"
+            if dag_dir.is_dir():
+                for df in sorted(dag_dir.glob("*.json")):
+                    ddata = load(df)
+                    if ddata.get("rank_key"):
+                        dag_by_rank[str(ddata["rank_key"])] = ddata
+            bd_by_rank = (anc.get("breakdown") or {}).get("by_rank") or {}
+            has_supported = False
             for ob in obs:
                 if ob["metric_definition_id"].endswith("uncovered_observed_ns") and ob["value"] is not None and int(ob["value"]) > 0:
-                    findings.append({"finding_id": "F-"+ob["observation_id"], "kind": "hypothesis", "claim_code": "DEVICE_GAP_NOT_YET_HOST_BOUND",
-                                     "summary": "Observed gap requires all-stream coverage and a unique host-launch chain before attribution.",
-                                     "observation_refs": [ob["observation_id"]], "scope": ob["scope"], "confidence": "low",
-                                     "verification_state": "unverified", "counter_evidence": [], "next_checks": ["Inspect existing host/launch and communication evidence; do not recollect automatically."]})
+                    rk = str((ob.get("scope") or {}).get("rank_key"))
+                    cdata = corr_by_rank.get(rk)
+                    gaps = (cdata or {}).get("device_gaps") or []
+                    hs = (cdata or {}).get("host_summary") or {}
+                    top_cov = (gaps[0].get("host_covered_ms") or 0.0) if gaps else 0.0
+                    top_unc = (gaps[0].get("device_uncovered_ms") or 0.0) if gaps else 0.0
+                    if cdata and ((top_unc > 0 and top_cov / top_unc >= 0.5) or (hs.get("dispatch_gap_ms_p90") or 0.0) >= 1.0):
+                        has_supported = True
+                        findings.append({
+                            "finding_id": "F-"+ob["observation_id"], "kind": "hypothesis", "claim_code": "HOST_DISPATCH_OR_PYTHON_GAP_SUPPORTED",
+                            "summary": f"Correlated host trace accounts for {top_cov} ms of {top_unc} ms top device gap (backend={cdata.get('backend')}).",
+                            "observation_refs": [ob["observation_id"]], "scope": ob["scope"], "confidence": "high",
+                            "verification_state": "supported",
+                            "supporting_evidence": [f"observations:{ob['observation_id']}", f"correlations:{cdata.get('backend')}"],
+                            "counter_evidence": [], "next_checks": ["Inspect top_host_contributors / call_stack inside the correlated gap."],
+                        })
+                    else:
+                        findings.append({
+                            "finding_id": "F-"+ob["observation_id"], "kind": "hypothesis", "claim_code": "DEVICE_GAP_NOT_YET_HOST_BOUND",
+                            "summary": "Observed gap requires all-stream coverage and a unique host-launch chain before attribution.",
+                            "observation_refs": [ob["observation_id"]], "scope": ob["scope"], "confidence": "low",
+                            "verification_state": "unverified", "counter_evidence": [], "next_checks": ["Inspect existing host/launch and communication evidence; do not recollect automatically."],
+                        })
+            for rk, ddata in sorted(dag_by_rank.items()):
+                ob = _find_obs(obs, rk, "observed_span_ns", "device_busy_union_ns", "uncovered_observed_ns")
+                if not ob:
+                    continue
+                cp = ddata.get("critical_path") or {}
+                delta_ms = float(cp.get("cross_stream_exec_delta_ms") or 0.0)
+                x_edges = int(ddata.get("explicit_cross_stream_edges") or 0)
+                cdata = corr_by_rank.get(rk)
+                bd = bd_by_rank.get(rk)
+                if x_edges > 0 and delta_ms >= 1.0:
+                    supp = [f"observations:{ob['observation_id']}", f"dags:{ddata.get('backend', 'dag')}"]
+                    if cdata:
+                        supp.append(f"correlations:{cdata.get('backend')}")
+                    elif bd:
+                        supp.append("breakdown:semantic_blocks")
+                    has_supported = True
+                    findings.append({
+                        "finding_id": f"F-DAG-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "CROSS_STREAM_SYNC_CRITICAL_PATH",
+                        "summary": f"Explicit cross-stream event edges ({x_edges}) extend DAG critical path by {delta_ms} ms.",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"], "confidence": "high",
+                        "verification_state": "supported", "supporting_evidence": supp, "counter_evidence": [],
+                        "next_checks": ["Inspect cross-stream Event_Record/Event_Wait dependencies along dominant critical streams."],
+                    })
+                if (ddata.get("aclgraph_replay") or {}).get("replay_detected"):
+                    supp = [f"observations:{ob['observation_id']}", f"dags:{ddata.get('backend', 'dag')}"]
+                    multi = bool(cdata or bd)
+                    if cdata:
+                        supp.append(f"correlations:{cdata.get('backend')}")
+                    findings.append({
+                        "finding_id": f"F-ACL-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "ACLGRAPH_REPLAY_DETECTED",
+                        "summary": "Repeated globalTaskId executions detected across device timeline indicating ACLGraph/graph replay.",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if multi else "medium",
+                        "verification_state": "supported" if multi else "unverified",
+                        "supporting_evidence": supp, "counter_evidence": [],
+                        "next_checks": ["Avoid globalTaskId Cartesian joins; use instance timestamps and stream FIFO order."],
+                    })
+            for rk, bd in sorted(bd_by_rank.items()):
+                ss = bd.get("steady_state") or {}
+                cv = ss.get("steady_cv_pct")
+                if ss.get("warmup_outlier_detected") or (cv is not None and float(cv) >= 15.0):
+                    ob = _find_obs(obs, rk, "observed_span_ns", "device_busy_union_ns")
+                    if not ob:
+                        continue
+                    cdata = corr_by_rank.get(rk)
+                    ddata = dag_by_rank.get(rk)
+                    supp = [f"observations:{ob['observation_id']}", "breakdown:steady_state"]
+                    if cdata:
+                        supp.append(f"correlations:{cdata.get('backend')}")
+                    elif ddata:
+                        supp.append(f"dags:{ddata.get('backend', 'dag')}")
+                    multi = bool(cdata or ddata)
+                    if multi:
+                        has_supported = True
+                    findings.append({
+                        "finding_id": f"F-STEP-{ob['observation_id']}", "kind": "hypothesis", "claim_code": "STEADY_STATE_STEP_JITTER",
+                        "summary": f"Step breakdown shows warmup_outliers={len(ss.get('warmup_outlier_steps') or [])}, steady CV={cv}%.",
+                        "observation_refs": [ob["observation_id"]], "scope": ob["scope"],
+                        "confidence": "high" if multi else "medium",
+                        "verification_state": "supported" if multi else "unverified",
+                        "supporting_evidence": supp, "counter_evidence": [],
+                        "next_checks": ["Compare warmup/outlier step against steady-state steps before attributing dispatch jitter."],
+                    })
+            if has_supported:
+                status = "completed"
+            else:
+                status = "limited"
+                reasons.append("HOST_LAUNCH_CHAIN_REQUIRED")
         else:
-            status = "insufficient_data"; reasons.append("NO_TIMED_OR_NUMERIC_EVIDENCE")
+            status = "insufficient_data"; reasons.append("NO_TIMED_OR_NUMERIC_EVIDENCE"); reasons.append("HOST_LAUNCH_CHAIN_REQUIRED")
     if context.get("limitations") and status == "completed": status = "limited"
     return {"schema_version": "va-profile-topic-result/1.0", "topic": name, "context_hash": context["context_hash"], "topic_status": status,
             "checks": [{"check_id": name+".offline_evidence", "required": True, "status": status}],
@@ -327,15 +694,18 @@ def validate_topic(run, value):
         state = finding.get("verification_state")
         allowed = {"fact": {"observed"}, "hypothesis": {"unverified", "supported"}, "recommendation": {"unverified"}}[finding["kind"]]
         if state not in allowed: raise Error("UNSUPPORTED_CLAIM", "no optimization/cause verification in V1", 2)
+        refs = finding.get("observation_refs", [])
+        if not refs or any(x not in obs for x in refs): raise Error("DANGLING_EVIDENCE", "finding must cite registered observations", 2)
+        if any(obs[x]["scope"] != finding.get("scope") for x in refs): raise Error("SCOPE_MISMATCH", "finding and evidence scopes differ", 2)
         if state == "supported":
-            raise Error("UNSUPPORTED_CLAIM", "preview has no qualified host/PMU/transport causal correlator; retain an unverified hypothesis", 2)
+            supp = finding.get("supporting_evidence")
+            distinct_kinds = {str(x).split(":", 1)[0] for x in supp} if isinstance(supp, list) else set()
+            if not isinstance(supp, list) or len(supp) < 2 or len(distinct_kinds) < 2:
+                raise Error("UNSUPPORTED_CLAIM", "supported hypothesis requires >=2 distinct supporting_evidence sources", 2)
         if finding["kind"] == "fact":
             if finding.get("claim_code") != "OBSERVED_METRIC":
                 raise Error("UNSUPPORTED_CLAIM", "fact claims must use the registered OBSERVED_METRIC template", 2)
             finding["summary"] = "Registered measured observation; see the referenced metric, scope and source."
-        refs = finding.get("observation_refs", [])
-        if not refs or any(x not in obs for x in refs): raise Error("DANGLING_EVIDENCE", "finding must cite registered observations", 2)
-        if any(obs[x]["scope"] != finding.get("scope") for x in refs): raise Error("SCOPE_MISMATCH", "finding and evidence scopes differ", 2)
     return value
 
 
@@ -655,8 +1025,10 @@ def render_summary(result, context, inventory):
     mem_recs = anc.get("memory_record") or []
     op_mems = anc.get("operator_memory") or []
     mod_mems = anc.get("npu_module_mem") or []
+    ms_mems = anc.get("msmemscope") or []
+    mem_reconcile = anc.get("memory_reconciliation") or {}
     pinfos = anc.get("profiler_info") or []
-    if mem_recs or op_mems or mod_mems:
+    if mem_recs or op_mems or mod_mems or ms_mems or mem_reconcile:
         lines += ["", "## 四（续）、显存剖析摘要（Memory）", ""]
         if mem_recs:
             lines += ["| 卡 (Rank) | 峰值已分配 (Allocated) | 峰值预留 (Reserved) | 峰值活跃 (Active) | 峰值碎片率 |", "|---|---:|---:|---:|---:|"]
@@ -678,14 +1050,54 @@ def render_summary(result, context, inventory):
                 lines += ["", "| Top 分配算子 | 次数 | 累计分配 | 单次最大 | 未释放 |", "|---|---:|---:|---:|---:|"]
                 for op in tops[:6]:
                     lines.append(f"| {clean_text(op['name'])} | {op['count']} | {op['total_mb']:.2f} MB | {op['max_mb']:.2f} MB | {op['unreleased_mb']:.2f} MB |")
+        if ms_mems:
+            for ms in ms_mems[:2]:
+                lines.append(
+                    f"- **msMemScope 轨迹（{clean_text(ms['relative_locator'])}）**：MALLOC={ms['malloc_count']} / FREE={ms['free_count']}，"
+                    f"未配对释放 **{ms['unpaired_malloc_count']} 笔（{ms['unpaired_malloc_mb']:.2f} MB）**，趋势 `{ms['curve_trend']}`，OOM 事件={ms['oom_event_count']}。"
+                )
+                for own in (ms.get("top_unreleased_owners") or [])[:4]:
+                    lines.append(f"  - 未释放归属 `{clean_text(own['owner'])}`：{own['count']} 笔，合计 {own['unreleased_mb']:.2f} MB")
+        if mem_reconcile:
+            p3_w = mem_reconcile.get("p3_safetensors_total_mb")
+            p4_w = mem_reconcile.get("p4_config_estimated_fp16_mb")
+            tp_n = mem_reconcile.get("inferred_tp_size")
+            p3_r = mem_reconcile.get("p3_per_rank_weight_mb")
+            p4_r = mem_reconcile.get("p4_per_rank_fp16_mb")
+            w_parts = []
+            if p3_w is not None:
+                tp_s = f"，按显式 TP={tp_n} 单卡≈{p3_r:.1f} MB" if (tp_n and p3_r is not None) else ""
+                w_parts.append(f"P3 `.safetensors` 权重头合计 **{p3_w:.1f} MB**（{mem_reconcile.get('p3_shard_count', 0)} 分片{tp_s}）")
+            if p4_w is not None:
+                tp_s4 = f"，按 TP={tp_n} 单卡≈{p4_r:.1f} MB" if (tp_n and p4_r is not None) else ""
+                w_parts.append(f"P4 `config.json` 理论 FP16 权重参考 {p4_w:.1f} MB{tp_s4}")
+            if w_parts:
+                scope_note = f"已按映射 TP={tp_n} 通信域换算单卡参考" if tp_n else "跨卡未按 TP 均分前仅作全局参考"
+                lines.append("- **P0–P4 显存对账参考**：" + "；".join(w_parts) + f"（{scope_note}）。")
+            for rk, rec in sorted((mem_reconcile.get("by_rank") or {}).items())[:4]:
+                lines.append(
+                    f"  - `{clean_text(_short_rank(rk))}`：PTA Allocated={rec.get('p0_p1_peak_allocated_mb')} MB + 碎片={rec.get('allocator_fragmentation_mb')} MB + "
+                    f"非PTA模块(HCCL/GE)={rec.get('p0_non_pta_modules_mb')} MB = 非重叠已知合计 **{rec.get('known_non_overlapping_sum_mb')} MB**（残差={rec.get('residual_mb')} MB）"
+                )
     elif pinfos and all(p.get("profile_memory") is False for p in pinfos):
         lines += ["", "## 四（续）、显存剖析状态", "", "- 本次采集配置 `profile_memory=false`，未导出显存记录（不适用，如需查显存/KV Cache 峰值请在下次采集开启 `profile_memory=True`）。"]
 
     sqlite_hccls = anc.get("sqlite_hccl") or []
     group_maps = anc.get("group_mapping") or []
     cluster_steps = anc.get("cluster_step_trace") or []
-    if sqlite_hccls or group_maps or cluster_steps:
+    cluster_bws = anc.get("cluster_comm_bandwidth") or []
+    comm_mats = anc.get("communication_matrix") or []
+    cra = anc.get("cross_rank_attribution") or {}
+    if sqlite_hccls or group_maps or cluster_steps or cluster_bws or comm_mats or (cra and cra.get("classification") != "insufficient_evidence"):
         lines += ["", "## 四（续）、通信域与大集群/SQLite HCCL 详情", ""]
+        if cra and cra.get("classification") != "insufficient_evidence":
+            epb = cra.get("ep_load_balance") or {}
+            ep_s = f"；计算 CV={epb['compute_cv_pct']}%（max/min={epb['compute_max_min_ratio']}x）" if epb else ""
+            lines.append(
+                f"- **跨卡快慢卡与慢链路正交归因**：判定 **`{clean_text(cra['classification'])}`**"
+                f"（疑似慢卡={clean_text(', '.join(cra.get('straggler_ranks') or []) or '无')}；"
+                f"等待卡={clean_text(', '.join(cra.get('waiter_ranks') or []) or '无')}{ep_s}；依据={clean_text(', '.join(cra.get('supporting_sources') or []))}）。"
+            )
         gmap = {}
         for gm in group_maps:
             gmap.update(gm.get("groups") or {})
@@ -712,6 +1124,19 @@ def render_summary(result, context, inventory):
                 lines.append(f"  - 暴露通信跨度：最小 Rank {clean_text(cs['comm_not_overlapped_spread']['min'][0])} ({cs['comm_not_overlapped_spread']['min'][1]}) ~ 最大 Rank {clean_text(cs['comm_not_overlapped_spread']['max'][0])} ({cs['comm_not_overlapped_spread']['max'][1]})")
             if cs.get("free_spread"):
                 lines.append(f"  - Free 空隙跨度：最小 Rank {clean_text(cs['free_spread']['min'][0])} ({cs['free_spread']['min'][1]}) ~ 最大 Rank {clean_text(cs['free_spread']['max'][0])} ({cs['free_spread']['max'][1]})")
+        for cb in cluster_bws[:2]:
+            lines += ["", f"- **集群通信有效吞吐 vs 均值带宽（`{clean_text(cb['relative_locator'])}`）**：", "",
+                      "| 通信域 | 链路类型 | 传输量 (MB) | 有效吞吐 (GB/s) | 均值带宽 (GB/s) | 小包/低带宽行数 |",
+                      "|---|---|---:|---:|---:|---|"]
+            for row in (cb.get("by_group_transport") or [])[:8]:
+                glabel = (gmap.get(row["group"]) or {}).get("group_name") or row["group"]
+                eff = f"{row['effective_bw_gbs']:.2f}" if row.get("effective_bw_gbs") is not None else "—"
+                mean = f"{row['mean_bw_gbs']:.2f}" if row.get("mean_bw_gbs") is not None else "—"
+                lines.append(f"| {clean_text(glabel)} | {clean_text(row['transport'])} | {row['total_size_mb']:.2f} | {eff} | {mean} | {row['small_packet_rows']} / {row['low_bw_rows']} |")
+        for cm in comm_mats[:2]:
+            if cm.get("slowest_links"):
+                slow_s = "；".join(f"{lk['src_rank']}→{lk['dst_rank']}({lk['transport']}={lk['bw_gbs']} GB/s)" for lk in cm["slowest_links"][:4])
+                lines.append(f"- **通信矩阵最慢链路样本**：{clean_text(slow_s)}")
 
     # Stream operator sequence patterns, candidate segments, advisor workbooks, Roofline, and DAG critical path
     sp_data = (anc.get("stream_patterns") or {}).get("by_rank") or {}
@@ -740,11 +1165,41 @@ def render_summary(result, context, inventory):
                 f"时长 {seg['duration_ms']} ms，包含 {seg['event_count']} 个设备事件。"
             )
 
+    cd_data = (anc.get("compute_diagnostics") or {}).get("by_rank") or {}
+    if cd_data:
+        cd_rank = rep_rank if rep_rank in cd_data else sorted(cd_data)[0]
+        cd = cd_data[cd_rank]
+        if any((cd.get("aicpu_fallbacks"), cd.get("double_dtype_fallbacks"), cd.get("dynamic_shape_candidates"),
+                cd.get("low_block_dim_ops"), cd.get("mte2_bound_hints"), (cd.get("cast_transdata_storm") or {}).get("triggered"))):
+            lines += ["", f"## 四（续）、计算诊断异常线索（{clean_text(_short_rank(cd_rank))}，未验证假设）", ""]
+            if cd.get("aicpu_fallbacks"):
+                top_a = ", ".join(f"{x['name']}({x['count']}x,{x['duration_ms']}ms)" for x in cd["aicpu_fallbacks"][:4])
+                lines.append(f"- **AICPU 回退算子**（不含 HCCL 调度 {cd.get('hccl_schedule_aicpu_count', 0)} 次）：{clean_text(top_a)}")
+            if cd.get("double_dtype_fallbacks"):
+                top_d = ", ".join(f"{x['name']}({x['dtype']},{x['duration_ms']}ms)" for x in cd["double_dtype_fallbacks"][:4])
+                lines.append(f"- **FP64/Double 精度回退风险**：{clean_text(top_d)}")
+            if cd.get("dynamic_shape_candidates"):
+                top_s = ", ".join(f"{x['name']}({x['distinct_shapes']}种Shape,{x['duration_ms']}ms)" for x in cd["dynamic_shape_candidates"][:4])
+                lines.append(f"- **多 Shape/疑似动态 Shape 算子**：{clean_text(top_s)}")
+            if cd.get("low_block_dim_ops"):
+                top_b = ", ".join(f"{x['name']}(min_blockDim={x['min_block_dim']},{x['duration_ms']}ms)" for x in cd["low_block_dim_ops"][:4])
+                lines.append(f"- **低 BlockDim（<8）AI Core 算子**：{clean_text(top_b)}")
+            if cd.get("mte2_bound_hints"):
+                top_m = ", ".join(f"{x['name']}(MTE2={x['avg_aic_mte2_ratio']},{x['duration_ms']}ms)" for x in cd["mte2_bound_hints"][:4])
+                lines.append(f"- **高 MTE2 搬运占比算子**：{clean_text(top_m)}")
+            storm = cd.get("cast_transdata_storm") or {}
+            if storm.get("triggered"):
+                lines.append(f"- **Cast/TransData/Transpose 频繁转换**：{storm['count']} 次，合计 {storm['duration_ms']} ms（占计算 {storm['share_of_compute_pct']}%）。")
+
     advisors = anc.get("advisor") or []
     if advisors:
         lines += ["", "## 四（续）、已有官方 Advisor 报表交叉参考（mstt_advisor）", ""]
         for adv in advisors[:3]:
             lines.append(f"- 文件 `{clean_text(adv['relative_locator'])}`（共 {adv['sheet_count']} 个工作表，仅作交叉参考）：")
+            for tf in (adv.get("top_findings") or [])[:5]:
+                imp = f"（耗时影响 {tf['time_impact_ms']} ms）" if tf.get("time_impact_ms") is not None else ""
+                sug = f" → {tf['suggestion']}" if tf.get("suggestion") else ""
+                lines.append(f"  - [{clean_text(tf['sheet_name'])}] **{clean_text(tf['title'])}**{clean_text(imp)}{clean_text(sug)}")
             for sh in (adv.get("sheets") or [])[:6]:
                 lines.append(f"  - 工作表 **{clean_text(sh['sheet_name'])}**（类别 `{sh['category']}`，{sh['row_count']} 行）")
                 for row in (sh.get("sample_rows") or [])[:2]:
@@ -753,16 +1208,22 @@ def render_summary(result, context, inventory):
 
     rf = anc.get("roofline") or {}
     if rf.get("status") == "ok" and rf.get("items"):
+        mfu_parts = []
+        if rf.get("aggregate_compute_mfu_pct") is not None:
+            mfu_parts.append(f"匹配计算算子聚合 MFU ≈ **{rf['aggregate_compute_mfu_pct']}%**")
+        if rf.get("aggregate_gemm_mfu_pct") is not None:
+            mfu_parts.append(f"GEMM 聚合 MFU ≈ **{rf['aggregate_gemm_mfu_pct']}%**")
+        mfu_note = ("；" + "，".join(mfu_parts)) if mfu_parts else ""
         lines += ["", f"## 四（续）、标称 Roofline 参考（显式指定芯片：{clean_text(rf['chip'])}）", "",
-                  f"- 口径说明：{clean_text(rf.get('note', ''))}", "",
-                  "| 算子 | 形状 (MxKxN) | 精度 | 累计耗时 | 理论AI (Op/B) | 芯片拐点 | 标称位置 | 实测占比 (算力/带宽) |",
-                  "|---|---|---|---:|---:|---:|---|---|"]
+                  f"- 口径说明：{clean_text(rf.get('note', ''))}{mfu_note}", "",
+                  "| 算子 | 类别 | 形状 | 精度 | 累计耗时 | 理论AI (Op/B) | 芯片拐点 | 标称位置 | 实测占比 (算力/带宽) |",
+                  "|---|---|---|---|---:|---:|---:|---|---|"]
         for it in rf["items"][:8]:
             if it.get("roofline_status") == "nominal_reference":
                 side_cn = "偏访存侧 (Memory)" if it["roofline_side"] == "memory_side_nominal" else "偏算力侧 (Compute)"
                 pct_s = f"{it['nominal_peak_pct']}% / {it['nominal_hbm_bw_pct']}%"
                 lines.append(
-                    f"| {clean_text(it['name'])} | {clean_text(it['shape'])} | {it['precision']} | {it['duration_ms']} ms | "
+                    f"| {clean_text(it['name'])} | {clean_text(it.get('op_class', 'gemm'))} | {clean_text(it['shape'])} | {it['precision']} | {it['duration_ms']} ms | "
                     f"{it['arithmetic_intensity_ops_per_byte']} | {it['chip_ridge_point']} | {side_cn} | {pct_s} |"
                 )
 
@@ -785,6 +1246,48 @@ def render_summary(result, context, inventory):
                 doms = "、".join(f"Stream {d['stream_id']} ({d['duration_ms']} ms)" for d in (cp.get("dominant_streams") or [])[:4])
                 if doms:
                     lines.append(f"  - 主导关键流：{clean_text(doms)}；ACLGraph 重放标记：`{rep_d.get('replay_detected')}`。")
+
+    bd_all = (anc.get("breakdown") or {}).get("by_rank") or {}
+    if bd_all:
+        bd_rank = rep_rank if rep_rank in bd_all else sorted(bd_all)[0]
+        bd = bd_all[bd_rank]
+        fw = bd.get("framework_hint") or {}
+        sem = bd.get("semantic_blocks") or {}
+        cons = sem.get("conservation") or {}
+        lines += [
+            "", f"## 四（续）、语义块归类与“端到端 → 阶段 → 稳态 Step”拆解（{clean_text(_short_rank(bd_rank))}）", "",
+            f"- **场景提示**：框架 `{clean_text(fw.get('framework', 'unknown'))}` / 任务类型 `{clean_text(fw.get('task_type', 'unknown'))}`（置信度：`{clean_text(fw.get('confidence', 'unknown'))}`）；"
+            f"算子守恒核对：分块求和 {cons.get('sum_block_activity_ms', 0)} ms == 设备活动总和 {cons.get('device_activity_sum_ms', 0)} ms（`conserved={cons.get('conserved')}`，多流并集忙时 {cons.get('device_busy_union_ms', 0)} ms）。",
+        ]
+        blocks = sem.get("blocks") or []
+        if blocks:
+            lines += ["", "| 语义块 | 核数 | 累计工作量 (ms) | 占比 | 块内 Union 忙时 (ms) | 代表算子 |", "|---|---:|---:|---:|---:|---|"]
+            for blk in blocks[:8]:
+                tops = "、".join(o["name"] for o in (blk.get("top_ops") or [])[:2])
+                lines.append(
+                    f"| {clean_text(blk['block'])} | {blk['kernel_count']} | {blk['activity_sum_ms']:.3f} | "
+                    f"{blk['activity_share_pct']}% | {blk['union_busy_ms']:.3f} | {clean_text(tops)} |"
+                )
+        stg = bd.get("stage_decomposition") or {}
+        if stg.get("stages"):
+            lines += ["", f"- **阶段归因（数据源：`{clean_text(stg.get('source'))}`）**："]
+            for s in stg["stages"][:6]:
+                sh = f"（占跨度 {s['share_of_span_pct']}%）" if s.get("share_of_span_pct") is not None else ""
+                lines.append(f"  - `{clean_text(s['stage'])}`：{s['count']} 次，累计 {s['total_ms']} ms{sh}")
+        st = bd.get("step_decomposition") or {}
+        if st.get("step_count"):
+            if st.get("steady_state_available"):
+                ss = st["steady_state_stats"]
+                lines.append(
+                    f"- **稳态 Step 统计**（共 {st['step_count']} 步：热身/非稳态 {st['warmup_step_count']} 步，稳态 **{st['steady_step_count']} 步**）："
+                    f"均值 **{ss['mean_ms']} ms**，P50={ss['p50_ms']} ms，P90={ss['p90_ms']} ms，P99={ss['p99_ms']} ms，CV={ss['cv_pct']}%。"
+                )
+                for w in (st.get("warmup_steps") or [])[:4]:
+                    lines.append(f"  - 剔除热身步 Step `{clean_text(w['step_id'])}`（{w['wall_ms']} ms，原因：`{clean_text(w['warmup_reason'])}`）")
+                for an in (st.get("anomalies") or [])[:4]:
+                    lines.append(f"  - ⚠️ 稳态漂移告警：Step `{clean_text(an['step_id'])}` 耗时 {an['wall_ms']} ms > 2×P50 ({an['p50_ms']} ms)")
+            else:
+                lines.append(f"- **单步统计**：共 {st['step_count']} 步（原因：`{clean_text(st.get('reason'))}`，需 ≥3 步才拆分热身与稳态）。")
 
     lines += ["", "## 五、建议下一步怎么查（按优先级，均未自动执行）", ""]
     if system_host_bound:
@@ -853,7 +1356,7 @@ def _finalize_locked(run, generate_topics=False):
               "topics": topics, "observations": load(run / "observations.json"), "limitations": context.get("limitations", []),
               **({"correlations": correlations} if correlations else {}),
               **({"dags": dags} if dags else {}),
-              "provenance": {"package_version": __version__, "network_requests": 0, "npu_workloads": 0, "source_identity": "metadata"}}
+              "provenance": {"package_version": __version__, "network_requests": 0, "npu_workloads": 0, "source_identity": context.get("source_identity", "metadata")}}
     report = render(result, context, inv)
     temporary = run / ".report.tmp"
     temporary.write_text(report, encoding="utf-8"); os.replace(temporary, run / "report.md")
@@ -971,7 +1474,7 @@ def run_correlate(run, rank_arg=None, min_gap_ms=1.0, top_gaps=10, max_calls=50,
         return corr, dest
 
 
-def run_compare(baseline_dir, candidate_dir, output_dir):
+def run_compare(baseline_dir, candidate_dir, output_dir, strict=False):
     from .compare import compare_runs, render_compare_report, render_compare_summary
 
     def checked(raw, must_exist=False):
@@ -1006,6 +1509,7 @@ def run_compare(baseline_dir, candidate_dir, output_dir):
         base_ctx=base_ctx, cand_ctx=cand_ctx,
         base_inv=base_inv, cand_inv=cand_inv,
         base_res=base_res, cand_res=cand_res,
+        strict=strict,
     )
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
     with locked(out):
@@ -1122,16 +1626,16 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     d = sub.add_parser("doctor"); d.add_argument("--package-root")
-    i = sub.add_parser("inspect"); i.add_argument("--input", action="append", required=True); i.add_argument("--output", required=True)
+    i = sub.add_parser("inspect"); i.add_argument("--input", action="append", required=True); i.add_argument("--output", required=True); i.add_argument("--hash-sources", action="store_true")
     for name in ("prepare", "analyze"):
-        c = sub.add_parser(name); c.add_argument("--request", required=True); c.add_argument("--resume", action="store_true"); c.add_argument("--chip")
+        c = sub.add_parser(name); c.add_argument("--request", required=True); c.add_argument("--resume", action="store_true"); c.add_argument("--chip"); c.add_argument("--anchor"); c.add_argument("--hash-sources", action="store_true")
         if name == "analyze": c.add_argument("--facts-only", action="store_true", required=True)
         w = c.add_mutually_exclusive_group(); w.add_argument("--full-range", action="store_true"); w.add_argument("--steps", nargs="+"); w.add_argument("--window-ns")
     t = sub.add_parser("topic"); t.add_argument("--run-dir", required=True); t.add_argument("--name", choices=TOPICS, required=True)
     v = sub.add_parser("validate-topic"); v.add_argument("--run-dir", required=True); v.add_argument("--result", required=True)
     cr = sub.add_parser("correlate"); cr.add_argument("--run-dir", required=True); cr.add_argument("--rank"); cr.add_argument("--min-gap-ms", type=float, default=1.0); cr.add_argument("--top-gaps", type=int, default=10); cr.add_argument("--max-calls", type=int, default=50); cr.add_argument("--output")
     dg = sub.add_parser("dag"); dg.add_argument("--run-dir", required=True); dg.add_argument("--rank"); dg.add_argument("--output")
-    cp = sub.add_parser("compare"); cp.add_argument("--baseline", required=True); cp.add_argument("--candidate", required=True); cp.add_argument("--output", required=True)
+    cp = sub.add_parser("compare"); cp.add_argument("--baseline", required=True); cp.add_argument("--candidate", required=True); cp.add_argument("--output", required=True); cp.add_argument("--strict", action="store_true")
     f = sub.add_parser("finalize"); f.add_argument("--run-dir", required=True)
     return p
 
@@ -1158,6 +1662,11 @@ def main(argv=None):
                 if getattr(args, "chip", None):
                     if raw.get("chip") and raw["chip"] != args.chip: raise Error("INVALID_REQUEST", "request and CLI --chip conflict", 2)
                     raw["chip"] = args.chip
+                if getattr(args, "anchor", None):
+                    if raw.get("anchor") and raw["anchor"] != args.anchor: raise Error("INVALID_REQUEST", "request and CLI --anchor conflict", 2)
+                    raw["anchor"] = args.anchor
+            if getattr(args, "hash_sources", False):
+                raw["hash_sources"] = True
             req = request(raw)
             if args.command == "analyze" and any(x != "overview" for x in req["topics"]): raise Error("INVALID_REQUEST", "facts-only accepts overview; use prepare/topic for specialist checks", 2)
             run = prepare(req, getattr(args, "resume", False))
@@ -1187,10 +1696,13 @@ def main(argv=None):
                               "critical_path_ms": cp.get("exec_duration_ms"), "dag_path": str(dest)}))
             return 0
         elif args.command == "compare":
-            result, out_dir = run_compare(args.baseline, args.candidate, args.output)
+            result, out_dir = run_compare(args.baseline, args.candidate, args.output, strict=args.strict)
             print(json.dumps({"status": result["execution_status"], "analysis_quality": result["analysis_quality"],
+                              "comparable": result.get("comparable", True),
                               "result_path": str(out_dir / "result.json"), "report_path": str(out_dir / "report.md"),
                               "summary_path": str(out_dir / "summary.md")}))
+            if args.strict and not result.get("comparable", True):
+                return 3
             return 2 if result["analysis_quality"] == "unusable" else 0
         else: result = finalize(Path(args.run_dir).resolve())
         out_dir = run if "run" in locals() else Path(args.run_dir).resolve()

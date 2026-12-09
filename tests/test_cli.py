@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -144,5 +145,21 @@ class CliTests(unittest.TestCase):
     def test_safe_report_strings_and_large_time(self):
         self.assertNotIn('<script>',cli.clean_text('<script>![](http://x)'))
         self.assertEqual(cli.wire(1700000000000000001,'start_ns'),'1700000000000000001')
+
+    def test_hash_sources_detects_same_size_mtime_tamper(self):
+        r=self.call('prepare','--request',self.req,'--hash-sources')
+        self.assertEqual(r.returncode,0,r.stderr)
+        ctx=json.loads((self.out/'context.json').read_text(encoding='utf-8'))
+        self.assertEqual(ctx.get('source_identity'),'sha256')
+        self.assertTrue(all(s.get('sha256') for s in ctx['sources']))
+        orig_bytes=self.csv.read_bytes()
+        st=self.csv.stat()
+        tampered=orig_bytes.replace(b'MatMul',b'DivAdd')
+        self.assertEqual(len(tampered),len(orig_bytes))
+        self.csv.write_bytes(tampered)
+        os.utime(self.csv,ns=(st.st_atime_ns,st.st_mtime_ns))
+        r2=self.call('finalize','--run-dir',self.out)
+        self.assertNotEqual(r2.returncode,0)
+        self.assertIn('SOURCE_CHANGED',r2.stderr)
 
 if __name__=='__main__': unittest.main()

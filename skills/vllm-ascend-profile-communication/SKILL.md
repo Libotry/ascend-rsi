@@ -15,10 +15,10 @@ P 从显式根或当前 Skill 真实位置向上最多四层 manifest 解析并�
 
 ## 等待优先流程
 
-1. 调 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name communication`，只读公共 Observation，保持冻结 scope/窗口；引擎已内置 SQLite `COMMUNICATION_OP`/`COMMUNICATION_TASK_INFO`（Notify Wait vs SDMA/RDMA）、`profiler_metadata.json` 并行通信域映射、`cluster_analysis_output` 集群汇总及同机单调时钟起跑偏移估算（跨机时钟仍严格保持未对齐）。
+1. 调 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name communication`，只读公共 Observation，保持冻结 scope/窗口；引擎已内置 SQLite `COMMUNICATION_OP`/`COMMUNICATION_TASK_INFO`（Notify Wait vs SDMA/RDMA）、`profiler_metadata.json`/`communication_group.json` 并行通信域映射、`cluster_analysis_output`（含只读 `cluster_analysis.db` 的 `ClusterStepTraceTime`、`CommunicationGroupMapping`、`ClusterCommunicationBandwidth` 有效吞吐 vs 均值带宽、`ClusterCommunicationMatrix` 最慢链路）、跨卡快慢卡与慢链路正交归因（`slow_rank_host_or_dispatch` / `slow_rank_compute` / `slow_link_suspected` / `mixed_straggler_and_link` 及 EP 负载不均 CV/max-min 比）及同机单调时钟起跑偏移估算（跨机时钟仍严格保持未对齐）。
 2. 核对 `(node,rank)`、group hash→实际组映射、local/global Rank、PP/DP/TP/EP 角色、workload/Shape、逻辑 Step 与同 collective 实例。缺期望 Rank 不宣称全局完整。
 3. 先建组+算子总览与组+链路总览，按影响选择少量**具体实例**并记录理由，聚合 Total 行不可当单个 op。
-4. 每实例先判 `wait-caused / real-transfer-slow-suspected / insufficient-evidence`。优先现有 wait/Notify Wait；跨 Rank 入场 skew/绝对先后必须可信公共时钟与误差。无映射只比本地耗时，不各 Rank 归零伪对齐。
+4. 每实例先判 `wait-caused / real-transfer-slow-suspected / insufficient-evidence`。优先现有 wait/Notify Wait；跨 Rank 入场 skew/绝对先后必须可信公共时钟与误差。无映射只比本地耗时，不各 Rank 归零伪对齐。跨卡根因仅当 >=2 类独立证据（如 SQLite HCCL wait/transfer 门禁 + 集群通信带宽/矩阵 + 同机时钟起跑偏移或 Rank 计算/Free 对比）一致时标注 `supported`，并在 `supporting_evidence` 列出来源。
 5. 已由等待解释的实例停止慢链路/拥塞推断；早进长等未必慢，晚进短等未必快。等待缺证据就未知，不以 collective 总时长判故障卡。
 6. 非等待且 payload、纯 transit time、peer/link 可信才看传输。按相似包大小、同类型/路由对比，不以 collective elapsed 算纯带宽；level0 默认 size/link/peer 字段当未知。编排层与数据搬运层分开。
 7. 小包、通算争用、retry/relay、覆盖不足作为竞争解释；低带宽不确认丢包/拥塞，不硬套某芯片固定阈值。融合活动无子区间则全量 exposed_comm 未知，不能双计重叠。

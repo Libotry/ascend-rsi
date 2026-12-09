@@ -18,7 +18,7 @@ P 从显式包根或当前 Skill 真实路径向上最多四层 manifest 定位�
 1. 通过 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name schedule` 消费固定范围内的公共 Observation，不建 view/临时 SQL，不新增数值事实；发现大空窗或疑似慢卡时，可显式调用 `correlate --run-dir RUN --rank R` 对异常卡及对比正常卡分别做 Host↔Device 关联，区分单卡卡顿与全机 Host 下发瓶颈。
 2. 先核**所有已知设备流和通信/copy/fused/unknown**覆盖，再确认未覆盖区间。分开 preparation、observed span 内 gap、tail，不把窗口边界无观测直接叫下发瓶颈。
 3. 某流 gap 被其他流/通信覆盖时撤回空泡假设。采集不全只能称未被已观测活动覆盖；Free>10% 等阈值只触发调查，不证明 Host Bound。
-4. 对齐唯一 Host→CANN→launch→device 链、时钟与下一任务；重复 TaskId/connection 歧义保持 null。缺链仅报 gap，不能确认 CPU/Python 根因。
+4. 对齐唯一 Host→CANN→launch→device 链、时钟与下一任务；重复 TaskId/connection 歧义保持 null。缺链仅报 gap，不能确认 CPU/Python 根因。仅当 `correlate` 关联空窗与 `dag` 跨流阻塞/ACLGraph 重放或 `breakdown` 稳态步抖动等多来源（>=2 类 `supporting_evidence`）交叉一致时，才可将相关调度/下发假设标为 `supported`。
 5. 解释 dispatch-to-run：设备忙且已排队可能健康；API 长不独立证明饥饿。launch 嵌在 Dequeue 内不可重复相加。Enqueue 长还可能队列满，不直接归抢占。
 6. 同 API、同角色工作负载、同窗口比较完整调用的分布/max定位；聚合/截断不能重建分位数。ProfilerStep 外壳不作微观根因。
 7. 将小算子压力、同步、CPU准备、调度、GC/锁、设备排队列为可竞争假设；只有已有且对齐的 OS/Host 证据才支持具体类别，不自动采集 ftrace、改 allocator/cache/task_queue 或绑核。

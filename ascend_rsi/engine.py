@@ -220,14 +220,16 @@ def _ascend_pt_identity(pt_dir: Path):
 def _is_inventory_only_file(path: Path, size_bytes: int) -> bool:
     suffix = path.suffix.lower()
     stem = path.stem.lower()
+    if suffix == ".safetensors":
+        return True
     if suffix == ".json":
-        if stem in ("communication", "communication_matrix", "profiler_metadata", "cluster_communication") or stem.startswith("profiler_info_"):
+        if stem in ("communication", "communication_matrix", "profiler_metadata", "cluster_communication", "cluster_communication_matrix", "communication_group", "config") or stem.startswith("profiler_info_"):
             return size_bytes > 64 * 1024 * 1024
         return True
     if suffix == ".csv":
         if not any(stem.startswith(p) for p in (
             "kernel_details", "op_summary", "op_statistic", "step_trace", "api_statistic", "hccl_statistic",
-            "memory_record", "operator_memory", "npu_module_mem", "cluster_step_trace_time",
+            "memory_record", "operator_memory", "npu_module_mem", "memscope_dump", "memory_compare", "cluster_step_trace_time",
         )):
             return True
     return False
@@ -262,7 +264,7 @@ def _scan(roots, limits):
                 raise EngineError("unsupported_input", "Input contains a non-regular file")
             suf = path.suffix.lower()
             is_advisor_xlsx = suf == ".xlsx" and any(k in path.stem.lower() for k in ("advisor", "mstt"))
-            if suf not in (".db", ".sqlite", ".sqlite3", ".csv", ".json", ".yaml", ".yml", ".ini", ".cfg") and not is_advisor_xlsx:
+            if suf not in (".db", ".sqlite", ".sqlite3", ".csv", ".json", ".yaml", ".yml", ".ini", ".cfg", ".safetensors") and not is_advisor_xlsx:
                 continue
             key = os.path.normcase(str(path))
             if key in seen:
@@ -681,20 +683,37 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
         # Parse even shadowed recognized CSVs, boundedly, to validate and inventory
         # their own rank evidence before deciding whether they may contribute.
         csv_candidates = []
+        trace_candidates = []
         from .advisor_roofline import parse_advisor_xlsx
-        from .comm_detail import parse_cluster_output, parse_group_mapping, parse_sqlite_hccl
-        from .memory import parse_memory_csv, parse_sqlite_memory
+        from .comm_detail import parse_cluster_analysis_db, parse_cluster_output, parse_group_mapping, parse_sqlite_hccl
+        from .memory import inspect_safetensors_header, parse_memory_csv, parse_model_config_memory, parse_sqlite_memory
         # Prefer ASCEND_PROFILER_OUTPUT over PROF_*/analyze or mindstudio_profiler_output for ancillary files.
         ordered_sources = sorted(sources, key=lambda s: ("ascend_profiler_output" not in s["relative_locator"].lower(), s["path"]))
         for source in ordered_sources:
             fmt = source["format"]
             if fmt == "sqlite":
-                parsed, aggregated, limitations = _database(source, budget)
-                for mkind, mval in parse_sqlite_memory(source, max_rows=bounds["max_rows"]):
+                cluster_items = parse_cluster_analysis_db(source, max_rows=bounds["max_rows"])
+                if cluster_items:
+                    for ckind, cval in cluster_items:
+                        akey = (ckind, source["capture_id"], source["relative_locator"])
+                        if akey not in ancillary_seen:
+                            ancillary_seen.add(akey)
+                            ancillary.setdefault(ckind, []).append(cval)
+                    source["usage"] = "ancillary_summary"
+                    continue
+                mem_items = parse_sqlite_memory(source, max_rows=bounds["max_rows"])
+                for mkind, mval in mem_items:
                     akey = (mkind, source["capture_id"], source["rank_key"])
                     if akey not in ancillary_seen:
                         ancillary_seen.add(akey)
                         ancillary.setdefault(mkind, []).append(mval)
+                try:
+                    parsed, aggregated, limitations = _database(source, budget)
+                except EngineError as exc:
+                    if exc.code == "unsupported_schema" and any(k == "msmemscope" for k, _ in mem_items):
+                        source["usage"] = "ancillary_summary"
+                        continue
+                    raise
                 hccl_db = parse_sqlite_hccl(source, max_rows=bounds["max_rows"])
                 if hccl_db is not None:
                     akey = ("sqlite_hccl", source["capture_id"], source["rank_key"])
@@ -720,6 +739,15 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
                     gm = parse_group_mapping(source)
                     if gm is not None:
                         anc = ("group_mapping", gm)
+                if anc is None and Path(source["path"]).stem.lower() == "config" and source["size_bytes"] <= 16 * 1024 * 1024:
+                    try:
+                        cfg_data = json.loads(_check_path(source["path"]).read_text(encoding="utf-8-sig"))
+                    except (OSError, UnicodeError, ValueError):
+                        cfg_data = None
+                    if isinstance(cfg_data, dict):
+                        m_est = parse_model_config_memory(source, cfg_data)
+                        if m_est is not None:
+                            anc = ("model_config_mem_est", m_est)
                 if anc is None:
                     anc = parse_cluster_output(source, max_rows=bounds["max_rows"])
                 if anc is not None:
@@ -733,7 +761,20 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
                         source["usage"] = "supplemental_not_counted"
                     continue
                 source["usage"] = "inventory_only"
+                if "trace" in Path(source["path"]).stem.lower():
+                    trace_candidates.append(source)
                 notes.append("JSON/Chrome trace inventoried only; not deeply parsed")
+                continue
+            elif fmt == "safetensors":
+                st_info = inspect_safetensors_header(source)
+                if st_info is not None:
+                    akey = ("safetensors_weights", source["capture_id"], source["relative_locator"])
+                    if akey not in ancillary_seen:
+                        ancillary_seen.add(akey)
+                        ancillary.setdefault("safetensors_weights", []).append(st_info)
+                        source["usage"] = "ancillary_summary"
+                else:
+                    source["usage"] = "inventory_only"
                 continue
             elif fmt == "xlsx":
                 adv = parse_advisor_xlsx(source)
@@ -766,7 +807,7 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
                 aggregate.extend(aggregated)
         actual_db_keys = {}
         for source in sources:
-            if source["format"] != "sqlite":
+            if source["format"] != "sqlite" or source.get("usage") != "primary":
                 continue
             for rank_key in source.get("rank_keys", [source["rank_key"]]):
                 key = source["capture_id"], rank_key
@@ -788,6 +829,22 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
             source["usage"] = "primary"
             events.extend(parsed)
             aggregate.extend(aggregated)
+        trace_only_used = False
+        existing_primaries = set(actual_db_keys) | csv_primaries
+        for source in trace_candidates:
+            rk_key = (source["capture_id"], source["rank_key"])
+            if any(capture == rk_key[0] and _compatible_keys(rk_key[1], other_rank) for capture, other_rank in existing_primaries):
+                continue
+            parsed_tr, tr_notes = _parse_trace_only_json(source, budget)
+            if parsed_tr:
+                trace_only_used = True
+                source["usage"] = "primary"
+                source["event_count"] = len(parsed_tr)
+                source["rank_keys"] = [source["rank_key"]]
+                existing_primaries.add(rk_key)
+                events.extend(parsed_tr)
+                notes = [n for n in notes if n != "JSON/Chrome trace inventoried only; not deeply parsed"]
+                notes.extend(tr_notes)
         rank_keys = sorted({e["rank_key"] for e in events} | {r["rank_key"] for r in aggregate})
         comm_anc_ranks = (
             {x["rank_key"] for x in ancillary.get("communication", [])}
@@ -798,6 +855,7 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
             {x["rank_key"] for x in ancillary.get("memory_record", [])}
             | {x["rank_key"] for x in ancillary.get("operator_memory", [])}
             | {x["rank_key"] for x in ancillary.get("npu_module_mem", [])}
+            | {x["rank_key"] for x in ancillary.get("msmemscope", [])}
         )
         ranks = []
         by_rank = {}
@@ -822,8 +880,14 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
                         "pmu": any(r["pmu"] for r in by_rank.values()),
                         "memory": has_any_mem,
                         "group_mapping": bool(ancillary.get("group_mapping")),
-                        "cluster_summary": bool(ancillary.get("cluster_step_trace") or ancillary.get("cluster_communication")),
+                        "cluster_summary": bool(
+                            ancillary.get("cluster_step_trace")
+                            or ancillary.get("cluster_communication")
+                            or ancillary.get("cluster_comm_bandwidth")
+                            or ancillary.get("communication_matrix")
+                        ),
                         "advisor": bool(ancillary.get("advisor")),
+                        "trace_only": trace_only_used,
                         "by_rank": by_rank, "aggregate_hotspots": bool(aggregate)}
         notes.append("No cross-rank clock alignment is established")
         if not all_comm:
@@ -837,6 +901,118 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
         raise
     except (OSError, UnicodeError, csv.Error, ValueError) as exc:
         raise EngineError("input_unreadable", f"Cannot read profiling input: {exc}") from None
+
+
+def _trace_us_to_ns(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        text = str(value).strip()
+        if len(text) > 128:
+            return None
+        with localcontext() as ctx:
+            ctx.prec = 160
+            num = Decimal(text) * Decimal(1000)
+            if not num.is_finite() or abs(num) > (1 << 63) - 1:
+                return None
+            return int(num.to_integral_value())
+    except (DecimalException, ValueError, OverflowError):
+        return None
+
+
+def _parse_trace_only_json(source, budget):
+    """Bounded Chrome-trace fallback when a capture has no primary SQLite DB or CSV."""
+    from .correlate import iter_trace_events
+
+    path = _check_path(source["path"])
+    if source["size_bytes"] > budget.limits["max_bytes"]:
+        return [], ["Trace-only JSON exceeds max_bytes budget; inventoried only"]
+    raw_items = []
+    try:
+        for ev in iter_trace_events(path, max_events=max(budget.limits["max_rows"] * 4, 200_000)):
+            raw_items.append(ev)
+    except EngineError as exc:
+        if exc.code in ("invalid_trace", "timeout"):
+            return [], []
+        raise
+
+    device_pids = set()
+    host_pids = set()
+    step_spans = []
+    for ev in raw_items:
+        ph = str(ev.get("ph") or "")
+        pid = ev.get("pid")
+        cat_l = str(ev.get("cat") or "").lower()
+        name = str(ev.get("name") or "")
+        if ph == "M" and name == "process_name":
+            pname = str(((ev.get("args") or {}) if isinstance(ev.get("args"), dict) else {}).get("name") or "").lower()
+            if any(k in pname for k in ("ascend hardware", "npu", "hccl", "device")):
+                device_pids.add(pid)
+            elif any(k in pname for k in ("python", "pytorch", "cpu", "host", "cann")):
+                host_pids.add(pid)
+        elif ph == "X" and cat_l in ("user_annotation", "cpu_op"):
+            m = re.match(r"^profilerstep#(\d+)", name.strip(), re.I)
+            if m:
+                s_ns = _trace_us_to_ns(ev.get("ts"))
+                d_ns = _trace_us_to_ns(ev.get("dur"))
+                if s_ns is not None and d_ns is not None and d_ns >= 0:
+                    step_spans.append((m.group(1), s_ns, s_ns + d_ns))
+
+    host_cats = {"cpu_op", "user_annotation", "python_function", "enqueue", "dequeue", "cann_api", "acl_api", "runtime", "host"}
+    parsed = []
+    for idx, ev in enumerate(raw_items):
+        if ev.get("ph") != "X":
+            continue
+        pid = ev.get("pid")
+        cat = str(ev.get("cat") or "")
+        cat_l = cat.lower()
+        name = str(ev.get("name") or "unknown")
+        if cat_l in host_cats or pid in host_pids or name.lower().startswith("profilerstep"):
+            continue
+        is_dev = (
+            pid in device_pids
+            or cat_l in ("kernel", "ai_core", "ai_vector_core", "ai_cpu", "hccl", "communication", "ascend_hardware", "npu", "aicore", "aiv")
+            or "kernel" in cat_l
+            or "hccl" in cat_l
+            or "hcom_" in name.lower()
+        )
+        if not is_dev:
+            continue
+        s_ns = _trace_us_to_ns(ev.get("ts"))
+        d_ns = _trace_us_to_ns(ev.get("dur"))
+        if s_ns is None or d_ns is None or d_ns < 0:
+            continue
+        e_ns = s_ns + d_ns
+        budget.use()
+        args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+        step_val = "unknown"
+        if args.get("step") not in (None, ""):
+            step_val = str(args["step"])
+        elif step_spans:
+            matching_steps = {st for st, sa, sb in step_spans if sa <= s_ns and e_ns <= sb}
+            if len(matching_steps) == 1:
+                step_val = next(iter(matching_steps))
+        parsed.append({
+            "rank_key": source["rank_key"],
+            "node_id": source["node_id"],
+            "rank_id": source["rank_id"],
+            "capture_id": source["capture_id"],
+            "clock_domain": f"{source['rank_key']}:chrome_trace:{source['capture_id']}",
+            "start_ns": s_ns,
+            "end_ns": e_ns,
+            "name": name,
+            "kind": _kind(cat_l, name),
+            "stream_id": str(ev.get("tid") if ev.get("tid") is not None else "unknown"),
+            "shape": str(args.get("Input Dims") or args.get("shape") or "unknown"),
+            "dtype": str(args.get("Input type") or args.get("dtype") or "unknown"),
+            "format": str(args.get("Input format") or args.get("format") or "unknown"),
+            "step": step_val,
+            "activity": "device",
+            "locator": {"source_id": source["source_id"], "kind": "chrome_trace", "event_index": idx},
+        })
+    if not parsed:
+        return [], []
+    return parsed, ["Trace-only primary extraction from Chrome trace (us->ns); hardware PMU counters and full HCCL Wait/Transit decomposition are unavailable"]
 
 
 def _valid_event(event):

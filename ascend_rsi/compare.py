@@ -57,13 +57,28 @@ def _match_ranks(base_rows: dict[str, dict[str, Any]], cand_rows: dict[str, dict
     return [(f"rank:{rid}", b_by_id[rid][1], c_by_id[rid][1]) for rid in shared], "rank_id_suffix_only"
 
 
-def _aggregate_hotspots(ctx: dict[str, Any], rank_filter: set[str] | None = None) -> dict[tuple[str, str], dict[str, Any]]:
-    out: dict[tuple[str, str], dict[str, Any]] = {}
+def _norm_variant_attr(value: Any) -> str:
+    text = str(value or "unknown").strip()
+    return text if text else "unknown"
+
+
+def _aggregate_hotspots(ctx: dict[str, Any], rank_filter: set[str] | None = None) -> dict[tuple[str, str, str, str, str], dict[str, Any]]:
+    """Aggregate hotspots preserving shape/dtype/format variant boundaries."""
+    out: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
     for h in (ctx.get("summary") or {}).get("hotspots") or []:
         if rank_filter and h.get("rank_key") not in rank_filter:
             continue
-        key = (str(h.get("kind", "unknown")), str(h.get("name", "unknown")))
-        b = out.setdefault(key, {"kind": key[0], "name": key[1], "count": 0, "duration_ns": 0})
+        key = (
+            _norm_variant_attr(h.get("kind")),
+            _norm_variant_attr(h.get("name")),
+            _norm_variant_attr(h.get("shape")),
+            _norm_variant_attr(h.get("dtype")),
+            _norm_variant_attr(h.get("format")),
+        )
+        b = out.setdefault(key, {
+            "kind": key[0], "name": key[1], "shape": key[2], "dtype": key[3], "format": key[4],
+            "count": 0, "duration_ns": 0,
+        })
         b["count"] += int(h.get("count") or 0)
         b["duration_ns"] += int(h.get("duration_ns") or 0)
     return out
@@ -79,17 +94,58 @@ def compare_runs(
     cand_inv: dict[str, Any],
     base_res: dict[str, Any] | None = None,
     cand_res: dict[str, Any] | None = None,
+    strict: bool = False,
 ) -> dict[str, Any]:
     warnings: list[str] = []
+    incomparable_reasons: list[str] = []
     b_rows = _index_rows(base_ctx)
     c_rows = _index_rows(cand_ctx)
     matched, match_mode = _match_ranks(b_rows, c_rows)
+    if not matched:
+        incomparable_reasons.append("no_matched_ranks")
     if match_mode == "rank_id_suffix_only" and matched:
         warnings.append("Baseline and candidate have different node IDs; ranks matched by rank_id suffix only")
     if len(b_rows) != len(c_rows) or len(matched) != len(b_rows):
-        warnings.append(f"Rank coverage differs: baseline={len(b_rows)}, candidate={len(c_rows)}, matched={len(matched)}")
-    if (base_ctx.get("window_selection") or {}).get("kind") != (cand_ctx.get("window_selection") or {}).get("kind"):
+        msg = f"Rank coverage differs: baseline={len(b_rows)}, candidate={len(c_rows)}, matched={len(matched)}"
+        warnings.append(msg)
+        incomparable_reasons.append("rank_coverage_mismatch")
+    b_wkind = (base_ctx.get("window_selection") or {}).get("kind")
+    c_wkind = (cand_ctx.get("window_selection") or {}).get("kind")
+    if b_wkind != c_wkind:
         warnings.append("Window selection kinds differ between baseline and candidate")
+        incomparable_reasons.append("window_kind_mismatch")
+
+    b_sig = base_ctx.get("input_signature")
+    c_sig = cand_ctx.get("input_signature")
+    if b_sig and c_sig and b_sig != c_sig:
+        warnings.append(f"Input signatures differ: baseline={b_sig!r}, candidate={c_sig!r}")
+        incomparable_reasons.append("input_signature_mismatch")
+    elif bool(b_sig) != bool(c_sig):
+        warnings.append("Input signature declared on only one run; workload equality is unverified")
+        if strict:
+            incomparable_reasons.append("input_signature_incomplete")
+    elif strict and not b_sig and not c_sig:
+        warnings.append("Strict comparability enabled without input_signature on either run")
+        incomparable_reasons.append("input_signature_missing")
+
+    b_phase = str(base_ctx.get("phase") or "unknown")
+    c_phase = str(cand_ctx.get("phase") or "unknown")
+    if b_phase != "unknown" and c_phase != "unknown" and b_phase != c_phase:
+        warnings.append(f"Declared phases differ: baseline={b_phase}, candidate={c_phase}")
+        incomparable_reasons.append("phase_mismatch")
+
+    mismatched_windows = [
+        f"{label}({br.get('window_id')}!={cr.get('window_id')})"
+        for label, br, cr in matched
+        if br.get("window_id") != cr.get("window_id")
+    ]
+    if mismatched_windows:
+        warnings.append("Matched rank window_ids differ: " + ", ".join(mismatched_windows[:6]))
+        if strict:
+            incomparable_reasons.append("window_id_mismatch")
+
+    if strict and warnings and not incomparable_reasons:
+        incomparable_reasons.append("strict_comparability_warning")
 
     rank_deltas = []
     metrics = ("observed_span_ns", "device_busy_union_ns", "compute_union_ns", "comm_union_ns", "exposed_comm_ns", "uncovered_observed_ns")
@@ -126,7 +182,7 @@ def compare_runs(
         pct = round(diff_ms * 100.0 / b_ms, 2) if b_ms > 0 else None
         status = "added" if bo is None else ("removed" if co is None else ("improved" if diff_ms < 0 else ("regressed" if diff_ms > 0 else "unchanged")))
         op_diffs.append({
-            "kind": key[0], "name": key[1], "status": status,
+            "kind": key[0], "name": key[1], "shape": key[2], "dtype": key[3], "format": key[4], "status": status,
             "baseline_avg_ms": b_ms, "candidate_avg_ms": c_ms,
             "delta_ms": diff_ms, "pct": pct,
             "baseline_count": bo["count"] if bo else 0, "candidate_count": co["count"] if co else 0,
@@ -158,13 +214,23 @@ def compare_runs(
         if b_cpu and c_cpu:
             host_delta = {"cpu_op_total_ms_avg": _delta(sum(b_cpu) / len(b_cpu), sum(c_cpu) / len(c_cpu))}
 
-    quality = "unusable" if not matched else ("limited" if warnings else "sufficient")
+    comparable = not incomparable_reasons
+    quality = "unusable" if (not matched or (strict and not comparable)) else ("limited" if warnings else "sufficient")
     return {
         "schema_version": "va-profile-compare/1.0",
         "execution_status": "completed",
         "analysis_quality": quality,
-        "baseline": {"run_dir": base_dir.name, "context_hash": base_ctx.get("context_hash"), "rank_count": len(b_rows)},
-        "candidate": {"run_dir": cand_dir.name, "context_hash": cand_ctx.get("context_hash"), "rank_count": len(c_rows)},
+        "comparable": comparable,
+        "strict_mode": bool(strict),
+        "incomparable_reasons": incomparable_reasons,
+        "baseline": {
+            "run_dir": base_dir.name, "context_hash": base_ctx.get("context_hash"),
+            "rank_count": len(b_rows), "input_signature": b_sig,
+        },
+        "candidate": {
+            "run_dir": cand_dir.name, "context_hash": cand_ctx.get("context_hash"),
+            "rank_count": len(c_rows), "input_signature": c_sig,
+        },
         "match_mode": match_mode,
         "matched_rank_count": len(matched),
         "overall_ms": overall_ms,
@@ -176,6 +242,18 @@ def compare_runs(
         "comparability_warnings": warnings,
         "provenance": {"package_version": __version__, "network_requests": 0, "npu_workloads": 0},
     }
+
+
+def _op_label(op: dict[str, Any]) -> str:
+    name = str(op.get("name", "unknown")).replace("|", "/")
+    shape = str(op.get("shape") or "unknown").strip('"').replace("|", "/")
+    dtype = str(op.get("dtype") or "unknown").replace("|", "/")
+    if shape and shape != "unknown":
+        tag = f"{name} [{shape[:40]}]"
+        if dtype and dtype != "unknown":
+            tag += f" ({dtype[:20]})"
+        return tag
+    return name
 
 
 def render_compare_summary(comp: dict[str, Any]) -> str:
@@ -236,13 +314,13 @@ def render_compare_summary(comp: dict[str, Any]) -> str:
         lines += ["", "## 显著变快的算子（Top 8）", "", "| 算子 | 类别 | 优化前 | 优化后 | 变化 |", "|---|---|---:|---:|---:|"]
         for op in comp["top_improved_ops"][:8]:
             pct_s = f"{op['pct']:+.1f}%" if op.get("pct") is not None else op["status"]
-            lines.append(f"| {op['name']} | {op['kind']} | {op['baseline_avg_ms']:.2f} ms | {op['candidate_avg_ms']:.2f} ms | {op['delta_ms']:+.2f} ms ({pct_s}) |")
+            lines.append(f"| {_op_label(op)} | {op['kind']} | {op['baseline_avg_ms']:.2f} ms | {op['candidate_avg_ms']:.2f} ms | {op['delta_ms']:+.2f} ms ({pct_s}) |")
 
     if comp.get("top_regressed_ops"):
         lines += ["", "## 显著变慢/新增的算子（Top 8）", "", "| 算子 | 类别 | 优化前 | 优化后 | 变化 |", "|---|---|---:|---:|---:|"]
         for op in comp["top_regressed_ops"][:8]:
             pct_s = f"{op['pct']:+.1f}%" if op.get("pct") is not None else op["status"]
-            lines.append(f"| {op['name']} | {op['kind']} | {op['baseline_avg_ms']:.2f} ms | {op['candidate_avg_ms']:.2f} ms | {op['delta_ms']:+.2f} ms ({pct_s}) |")
+            lines.append(f"| {_op_label(op)} | {op['kind']} | {op['baseline_avg_ms']:.2f} ms | {op['candidate_avg_ms']:.2f} ms | {op['delta_ms']:+.2f} ms ({pct_s}) |")
 
     lines += ["", "## 同目录文件说明", "",
               "- `summary.md`（本文件）：大白话前后对比结论。",
@@ -255,7 +333,7 @@ def render_compare_report(comp: dict[str, Any]) -> str:
     """Auditable technical comparison report."""
     lines = [
         "# Profiling 双次对比审计报告", "",
-        f"- 执行状态：{comp['execution_status']}；分析质量：{comp['analysis_quality']}；匹配模式：{comp['match_mode']}（{comp['matched_rank_count']} 卡）。",
+        f"- 执行状态：{comp['execution_status']}；分析质量：{comp['analysis_quality']}；可比性：{comp.get('comparable', True)}；匹配模式：{comp['match_mode']}（{comp['matched_rank_count']} 卡）。",
         f"- Baseline：`{comp['baseline']['run_dir']}`（context_hash=`{comp['baseline']['context_hash']}`）",
         f"- Candidate：`{comp['candidate']['run_dir']}`（context_hash=`{comp['candidate']['context_hash']}`）", "",
         "## 逐卡核心指标变化 (ms)", "",
@@ -270,6 +348,9 @@ def render_compare_report(comp: dict[str, Any]) -> str:
                 return "—"
             return f"{v['delta']:+.2f} ({v['pct']:+.1f}%)" if v.get("pct") is not None else f"{v['delta']:+.2f}"
         lines.append(f"| {_short_rank(rd['rank'])} | {fmt('observed_span')} | {fmt('compute_union')} | {fmt('comm_union')} | {fmt('exposed_comm')} | {fmt('uncovered_observed')} |")
+    if comp.get("incomparable_reasons"):
+        lines += ["", "## 不可比阻塞项", ""]
+        lines.extend(f"- {r}" for r in comp["incomparable_reasons"])
     if comp.get("comparability_warnings"):
         lines += ["", "## 可比性警告", ""]
         lines.extend(f"- {w}" for w in comp["comparability_warnings"])

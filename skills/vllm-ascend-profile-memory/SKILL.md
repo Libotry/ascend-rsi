@@ -17,7 +17,9 @@ description: 只读离线分析既有 Ascend/vLLM-Ascend profiling 的显存峰�
 2. 调公共入口 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name memory`。引擎只读解析以下离线产物：
    - `memory_record.csv` / SQLite `MEMORY_RECORD`：峰值 Allocated / Reserved / Active (MB) 及峰值碎片率 `(Reserved - Allocated) / Reserved`；
    - `operator_memory.csv`：Top 显存分配算子、单次最大分配与未释放（持久/KV Cache/疑似泄漏）分配统计；
-   - `npu_module_mem.csv`：PTA / GE / HCCL / APP 模块级峰值预留。
+   - `npu_module_mem.csv`：PTA / GE / HCCL / APP 模块级峰值预留；
+   - `memscope_dump_*.csv` / SQLite `MEMSCOPE_DUMP`、`LEAKS_DUMP`：msMemScope `MALLOC`/`FREE` 配对未释放归属、曲线趋势（`rising_step` / `sawtooth_or_plateau`）与 `OOM` 事件；
+   - `*.safetensors`（仅读 8 字节头长 + JSON 元数据，零张量读取）与 `config.json`（P3/P4 模型结构静态权重参考）：与 P0/P1 运行时指标执行非重叠对账（`PTA Allocated + 碎片 + 非 PTA 模块(HCCL/GE/APP)`，避免容器与子模块双计；仅当 `group_mapping` 存在明确 TP 组映射时才自动推算单卡参考权重，否则标明 `global_unsharded_reference`）；`topic --name memory` 对 OOM / 泄漏上升趋势、高碎片与持续未释放分配生成结构化 `Findings`（多源交叉验证时标为 `supported`）。
 3. **正向不适用与缺项区分**：
    - 若 `profiler_info_*.json` 明确记录 `profile_memory=false` 且无显存导出表，回执 `topic_status=not_applicable`（原因 `PROFILE_MEMORY_DISABLED`），清晰说明下次如需排查显存/KV Cache 需由用户另行开启 `profile_memory=True`；
    - 若既无显存表也无配置证明，回执 `insufficient_data`（原因 `MEMORY_ARTIFACTS_ABSENT`），绝不以 0 MB 替代未知。
