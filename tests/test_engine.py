@@ -368,6 +368,45 @@ class CollectTests(unittest.TestCase):
             collect([str(self.root)])
         self.assertEqual(caught.exception.code, "invalid_database")
 
+    def test_ascend_pt_layout_dedup_pmu_comm_and_inventory_budget(self):
+        pt = self.root / "nodeA_1234_20251105_ascend_pt"
+        out = pt / "ASCEND_PROFILER_OUTPUT"
+        ms = pt / "PROF_000001_TEST" / "mindstudio_profiler_output"
+        out.mkdir(parents=True); ms.mkdir(parents=True)
+        (pt / "profiler_info_3.json").write_text('{"rank_id": 3, "config": {"common_config": {"activities": ["ProfilerActivity.NPU"]}}}', encoding="utf-8")
+        # Oversized unread trace_view.json must not trip max_bytes on parsed sources.
+        (out / "trace_view.json").write_text("{" + " " * 2048 + "}", encoding="utf-8")
+        (out / "kernel_details.csv").write_text(
+            "Step Id,Name,Accelerator Core,Start Time(us),Duration(us),aic_mac_ratio,aic_mte2_ratio\n"
+            "4,SubOp,AI_VECTOR_CORE,10,5,0.0,0.0\n"
+            "4,GemmOp,MIX_AIC,20,10,0.3,0.8\n"
+            "4,hcom_alltoall__1,HCCL,25,15,0.0,0.0\n",
+            encoding="utf-8",
+        )
+        # Companion op_summary inside the same *_ascend_pt must not double-count.
+        (ms / "op_summary_1.csv").write_text(
+            "Op Name,Task Type,Task Start Time(us),Task Duration(us)\nSubOp,AI_VECTOR_CORE,10,5\n",
+            encoding="utf-8",
+        )
+        (out / "communication.json").write_text(
+            '{"step4":{"collective":{"Total Op Info":{"Communication Time Info":{"Elapse Time(ms)":15,"Transit Time(ms)":2,"Wait Time(ms)":13,"Synchronization Time(ms)":12,"Idle Time(ms)":0}},'
+            '"hcom_alltoall__1@1":{"Communication Time Info":{"Elapse Time(ms)":15,"Transit Time(ms)":2,"Wait Time(ms)":13,"Synchronization Time(ms)":12,"Idle Time(ms)":0}}}}}',
+            encoding="utf-8",
+        )
+        result = collect([str(self.root)], {"max_bytes": 1500})
+        self.assertEqual(len(result["events"]), 3)
+        self.assertEqual(result["ranks"][0]["rank_key"], "nodeA:3")
+        self.assertEqual(result["ranks"][0]["steps"], ["4"])
+        self.assertTrue(result["capabilities"]["communication"])
+        self.assertTrue(result["capabilities"]["pmu"])
+        self.assertEqual([e["kind"] for e in result["events"]], ["compute", "compute", "communication"])
+        comm_anc = result["ancillary"]["communication"][0]
+        self.assertEqual(comm_anc["total_ops"], 1)
+        self.assertEqual(comm_anc["total_elapse_ms"], 15.0)
+        summary = summarize(result["events"], capabilities=result["capabilities"])
+        gemm = next(h for h in summary["hotspots"] if h["name"] == "GemmOp")
+        self.assertAlmostEqual(gemm["pmu_avg"]["aic_mte2_ratio"], 0.8)
+
 
 if __name__ == "__main__":
     unittest.main()

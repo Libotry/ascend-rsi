@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -90,9 +91,9 @@ def _kind(value, name=""):
     text = (value + " " + name).lower()
     if "fused" in text and any(k in text for k in ("comm", "allreduce", "alltoall", "allgather")):
         return "fused"
-    if any(k in text for k in ("hccl", "communication", "allreduce", "all_reduce", "allgather", "all_gather", "alltoall", "reduce_scatter", "all_to_all", "reducescatter")):
+    if any(k in text for k in ("hccl", "hcom_", "communication", "allreduce", "all_reduce", "allgather", "all_gather", "alltoall", "reduce_scatter", "all_to_all", "reducescatter")):
         return "communication"
-    if value in ("aicore", "aiv", "aic", "aicpu", "ai_core", "mix_aic", "mix_aiv", "vector", "cube"):
+    if value in ("aicore", "aiv", "aic", "aicpu", "ai_core", "ai_vector_core", "ai_cube", "aiv_core", "mix_aic", "mix_aiv", "mix_aic_core", "mix_aiv_core", "vector", "vector_core", "cube"):
         return "compute"
     return "unknown"
 
@@ -117,24 +118,60 @@ def _compatible_keys(left, right):
     return all(a == b or "unknown" in (a, b) for a, b in zip(left.split(":"), right.split(":")))
 
 
+_PMU_FIELDS = (
+    "aic_mac_ratio", "aic_mte1_ratio", "aic_mte2_ratio", "aic_fixpipe_ratio", "aic_scalar_ratio",
+    "aiv_vec_ratio", "aiv_mte2_ratio", "aiv_mte3_ratio", "aiv_scalar_ratio",
+    "cube_utilization", "aicore_timeus", "aiv_timeus", "waittimeus", "taskwaittimeus",
+)
+
+
+def _float_or_none(value):
+    if value in (None, "", "N/A", "nan", "NaN"):
+        return None
+    try:
+        v = float(str(value).strip())
+        return v if v == v and abs(v) != float("inf") else None
+    except ValueError:
+        return None
+
+
+def _extract_pmu(row):
+    pmu = {}
+    for key in _PMU_FIELDS:
+        val = _float_or_none(row.get(_norm(key)))
+        if val is not None:
+            pmu[key] = val
+    core = _pick(row, "accelerator_core", "task_type", "taskType", default=None)
+    if core:
+        pmu["core"] = str(core)
+    op_type = _pick(row, "type", "op_type", default=None)
+    if op_type:
+        pmu["op_type"] = str(op_type)
+    return pmu or None
+
+
 def _event(source, row, index, start, end, *, name=None, kind=None):
     if end < start or any(abs(value) > 2**63 - 1 for value in (start, end)):
         raise EngineError("invalid_time", "Event timestamps are reversed or exceed signed-64-bit nanoseconds")
     node, rank = _row_identity(source, row)
     event_name = str(name if name is not None else _pick(row, "name", "op_name", "opName", "kernel_name", default="unknown"))
     category = kind if kind is not None else _pick(row, "kind", "task_type", "taskType", "accelerator_core", "op_type", "type")
-    return {"source_id": source["source_id"], "event_id": str(_pick(row, "event_id", "id", default=index)),
-            "locator": f"{source['relative_locator']}#row={index}", "rank_key": f"{node}:{rank}",
-            "node_id": node, "rank_id": rank, "role": str(_pick(row, "role", default="unknown")),
-            "step": str(_pick(row, "step", "step_id", "iteration_id", default="unknown")),
-            "stream_id": str(_pick(row, "stream_id", "streamId", default="unknown")),
-            "start_ns": start, "end_ns": end, "name": event_name,
-            "kind": _kind(category, event_name),
-            "shape": str(_pick(row, "shape", "input_shapes", "inputShapes", default="unknown")),
-            "dtype": str(_pick(row, "dtype", "input_data_types", "inputDataTypes", default="unknown")),
-            "format": str(_pick(row, "format", "input_formats", "inputFormats", default="unknown")),
-            "activity": str(_pick(row, "activity", default="device")),
-            "clock_domain": str(_pick(row, "clock_domain", default=source["source_id"]))}
+    ev = {"source_id": source["source_id"], "event_id": str(_pick(row, "event_id", "id", default=index)),
+          "locator": f"{source['relative_locator']}#row={index}", "rank_key": f"{node}:{rank}",
+          "node_id": node, "rank_id": rank, "role": str(_pick(row, "role", default="unknown")),
+          "step": str(_pick(row, "step", "step_id", "iteration_id", default="unknown")),
+          "stream_id": str(_pick(row, "stream_id", "streamId", default="unknown")),
+          "start_ns": start, "end_ns": end, "name": event_name,
+          "kind": _kind(category, event_name),
+          "shape": str(_pick(row, "shape", "input_shapes", "inputShapes", default="unknown")),
+          "dtype": str(_pick(row, "dtype", "input_data_types", "inputDataTypes", default="unknown")),
+          "format": str(_pick(row, "format", "input_formats", "inputFormats", default="unknown")),
+          "activity": str(_pick(row, "activity", default="device")),
+          "clock_domain": str(_pick(row, "clock_domain", default=source["source_id"]))}
+    pmu = _extract_pmu(row)
+    if pmu:
+        ev["pmu"] = pmu
+    return ev
 
 
 def _limits(provided):
@@ -160,11 +197,45 @@ def _check_path(path):
     return absolute
 
 
+def _ascend_pt_identity(pt_dir: Path):
+    """Extract node prefix and rank_id from an *_ascend_pt capture directory."""
+    name = pt_dir.name
+    node = "unknown"
+    m = re.match(r"^(.+?)_\d+_\d+_ascend_pt$", name, re.I)
+    if m and ":" not in m.group(1):
+        node = m.group(1)
+    rank = "unknown"
+    try:
+        with os.scandir(pt_dir) as it:
+            for entry in it:
+                pm = re.match(r"^profiler_info_(\d+)\.json$", entry.name, re.I)
+                if pm:
+                    rank = pm.group(1)
+                    break
+    except OSError:
+        pass
+    return node, rank
+
+
+def _is_inventory_only_file(path: Path, size_bytes: int) -> bool:
+    suffix = path.suffix.lower()
+    stem = path.stem.lower()
+    if suffix == ".json":
+        if stem in ("communication", "communication_matrix", "profiler_metadata") or stem.startswith("profiler_info_"):
+            return size_bytes > 32 * 1024 * 1024
+        return True
+    if suffix == ".csv":
+        if not any(stem.startswith(p) for p in ("kernel_details", "op_summary", "op_statistic", "step_trace", "api_statistic", "hccl_statistic")):
+            return True
+    return False
+
+
 def _scan(roots, limits):
     paths = []
     seen = set()
     entries = 0
     total_bytes = 0
+    pt_cache = {}
     for root_text in roots:
         root = _check_path(root_text)
         base = root if root.is_dir() else root.parent
@@ -192,28 +263,43 @@ def _scan(roots, limits):
             if key in seen:
                 continue
             seen.add(key)
-            total_bytes += info.st_size
+            inventory_only = _is_inventory_only_file(path, info.st_size)
+            if not inventory_only:
+                total_bytes += info.st_size
             if len(paths) >= limits["max_files"] or total_bytes > limits["max_bytes"]:
                 raise EngineError("limit_exceeded", "Source count or size limit exceeded")
+            # An *_ascend_pt folder or PROF_* folder is an explicit capture boundary.
+            capture = base
+            pt_dir = None
+            for part in path.parents:
+                if part == base.parent:
+                    break
+                lname = part.name.lower()
+                if lname.endswith("_ascend_pt"):
+                    capture = part
+                    pt_dir = part
+                    break
+                if part.name.upper().startswith("PROF_") and capture == base:
+                    capture = part
             node, rank = _identity(path.relative_to(base))
             if rank == "unknown":
                 node, rank = _identity(base, (node, rank))
+            if pt_dir is not None and (node == "unknown" or rank == "unknown"):
+                if pt_dir not in pt_cache:
+                    pt_cache[pt_dir] = _ascend_pt_identity(pt_dir)
+                pt_node, pt_rank = pt_cache[pt_dir]
+                if node == "unknown":
+                    node = pt_node
+                if rank == "unknown":
+                    rank = pt_rank
             relative = path.relative_to(base).as_posix()
             fingerprint = f"{path}|{info.st_size}|{info.st_mtime_ns}"
             source = {"path": str(path), "relative_locator": relative,
                       "format": "sqlite" if path.suffix.lower() in (".db", ".sqlite", ".sqlite3") else path.suffix[1:].lower(),
                       "size_bytes": info.st_size, "mtime_ns": str(info.st_mtime_ns),
                       "identity_strength": "metadata", "source_id": hashlib.sha256(fingerprint.encode()).hexdigest()[:24],
-                      "node_id": node, "rank_id": rank, "rank_key": f"{node}:{rank}"}
-            # A PROF directory is an explicit capture boundary; otherwise use the input root.
-            capture = base
-            for part in path.parents:
-                if part == base.parent:
-                    break
-                if part.name.upper().startswith("PROF_"):
-                    capture = part
-                    break
-            source["capture_id"] = hashlib.sha256(str(capture).encode()).hexdigest()[:16]
+                      "node_id": node, "rank_id": rank, "rank_key": f"{node}:{rank}",
+                      "capture_id": hashlib.sha256(str(capture).encode()).hexdigest()[:16]}
             paths.append(source)
     return sorted(paths, key=lambda s: s["path"])
 
@@ -350,8 +436,159 @@ def _database(source, budget):
             connection.close()
 
 
+def _ancillary_json(source):
+    """Parse small structured Ascend metadata/communication JSONs boundedly."""
+    path = Path(source["path"])
+    stem = path.stem.lower()
+    if source["size_bytes"] > 32 * 1024 * 1024:
+        return None
+    if not (stem in ("communication", "communication_matrix", "profiler_metadata") or stem.startswith("profiler_info_")):
+        return None
+    try:
+        data = json.loads(_check_path(source["path"]).read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if stem.startswith("profiler_info_"):
+        cfg = data.get("config") or {}
+        common = cfg.get("common_config") or {}
+        exp = cfg.get("experimental_config") or {}
+        return ("profiler_info", {
+            "source_id": source["source_id"], "rank_key": source["rank_key"], "capture_id": source["capture_id"],
+            "rank_id": data.get("rank_id"), "activities": common.get("activities"),
+            "schedule": common.get("schedule"), "profiler_level": exp.get("_profiler_level"),
+            "aic_metrics": exp.get("_aic_metrics"), "export_type": exp.get("_export_type"),
+            "with_stack": common.get("with_stack"), "record_shapes": common.get("record_shapes"),
+        })
+    if stem == "communication":
+        by_op_type = {}
+        top_ops = []
+        total_elapse = total_transit = total_wait = total_sync = total_idle = 0.0
+        steps = []
+        for step_name, groups in data.items():
+            if not isinstance(groups, dict):
+                continue
+            steps.append(step_name)
+            for gtype in ("collective", "p2p"):
+                ops = groups.get(gtype)
+                if not isinstance(ops, dict):
+                    continue
+                for op_name, detail in ops.items():
+                    if not isinstance(detail, dict) or op_name.lower().startswith("total op info"):
+                        continue
+                    tinfo = detail.get("Communication Time Info") or {}
+                    binfo = detail.get("Communication Bandwidth Info") or {}
+                    elapse = _float_or_none(tinfo.get("Elapse Time(ms)")) or 0.0
+                    transit = _float_or_none(tinfo.get("Transit Time(ms)")) or 0.0
+                    wait = _float_or_none(tinfo.get("Wait Time(ms)")) or 0.0
+                    sync = _float_or_none(tinfo.get("Synchronization Time(ms)")) or 0.0
+                    idle = _float_or_none(tinfo.get("Idle Time(ms)")) or 0.0
+                    total_elapse += elapse; total_transit += transit
+                    total_wait += wait; total_sync += sync; total_idle += idle
+                    base_op = re.sub(r"__.*$", "", op_name.split("@", 1)[0])
+                    bucket = by_op_type.setdefault(base_op, {"op_type": base_op, "group": gtype, "count": 0,
+                        "elapse_ms": 0.0, "transit_ms": 0.0, "wait_ms": 0.0, "sync_ms": 0.0, "idle_ms": 0.0,
+                        "hccs_size_mb": 0.0, "hccs_transit_ms": 0.0, "rdma_size_mb": 0.0, "rdma_transit_ms": 0.0})
+                    bucket["count"] += 1
+                    bucket["elapse_ms"] += elapse; bucket["transit_ms"] += transit
+                    bucket["wait_ms"] += wait; bucket["sync_ms"] += sync; bucket["idle_ms"] += idle
+                    for tr, pfx in (("HCCS", "hccs"), ("RDMA", "rdma")):
+                        ti = binfo.get(tr) or {}
+                        bucket[f"{pfx}_size_mb"] += _float_or_none(ti.get("Transit Size(MB)")) or 0.0
+                        bucket[f"{pfx}_transit_ms"] += _float_or_none(ti.get("Transit Time(ms)")) or 0.0
+                    top_ops.append({"step": step_name, "op_name": op_name, "group": gtype,
+                                    "elapse_ms": round(elapse, 4), "transit_ms": round(transit, 4),
+                                    "wait_ms": round(wait, 4), "sync_ms": round(sync, 4), "idle_ms": round(idle, 4),
+                                    "hccs_mb": round(_float_or_none((binfo.get("HCCS") or {}).get("Transit Size(MB)")) or 0.0, 4),
+                                    "hccs_bw_gbs": round(_float_or_none((binfo.get("HCCS") or {}).get("Bandwidth(GB/s)")) or 0.0, 4),
+                                    "rdma_mb": round(_float_or_none((binfo.get("RDMA") or {}).get("Transit Size(MB)")) or 0.0, 4)})
+        top_ops.sort(key=lambda x: -x["elapse_ms"])
+        op_types = []
+        for b in sorted(by_op_type.values(), key=lambda x: -x["elapse_ms"]):
+            row = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in b.items()}
+            if b["hccs_transit_ms"] > 0:
+                row["hccs_avg_bw_gbs"] = round(b["hccs_size_mb"] / b["hccs_transit_ms"], 4)
+            if b["rdma_transit_ms"] > 0:
+                row["rdma_avg_bw_gbs"] = round(b["rdma_size_mb"] / b["rdma_transit_ms"], 4)
+            op_types.append(row)
+        return ("communication", {
+            "source_id": source["source_id"], "relative_locator": source["relative_locator"],
+            "rank_key": source["rank_key"], "capture_id": source["capture_id"], "steps": steps,
+            "total_ops": sum(b["count"] for b in by_op_type.values()),
+            "total_elapse_ms": round(total_elapse, 4), "total_transit_ms": round(total_transit, 4),
+            "total_wait_ms": round(total_wait, 4), "total_sync_ms": round(total_sync, 4),
+            "total_idle_ms": round(total_idle, 4), "by_op_type": op_types, "top_ops": top_ops[:10],
+        })
+    if stem == "communication_matrix":
+        transports = {}
+        for step_name, groups in data.items():
+            if not isinstance(groups, dict):
+                continue
+            for gtype in ("collective", "p2p"):
+                ops = groups.get(gtype)
+                if not isinstance(ops, dict):
+                    continue
+                for op_name, pairs in ops.items():
+                    if not isinstance(pairs, dict):
+                        continue
+                    for pair, detail in pairs.items():
+                        if not isinstance(detail, dict):
+                            continue
+                        tt = str(detail.get("Transport Type", "UNKNOWN"))
+                        sz = _float_or_none(detail.get("Transit Size(MB)")) or 0.0
+                        tm = _float_or_none(detail.get("Transit Time(ms)")) or 0.0
+                        bw = _float_or_none(detail.get("Bandwidth(GB/s)"))
+                        bucket = transports.setdefault(tt, {"transport": tt, "links": 0, "total_size_mb": 0.0,
+                                                            "total_time_ms": 0.0, "min_bw_gbs": None, "max_bw_gbs": None})
+                        bucket["links"] += 1; bucket["total_size_mb"] += sz; bucket["total_time_ms"] += tm
+                        if bw is not None and sz > 0:
+                            bucket["min_bw_gbs"] = bw if bucket["min_bw_gbs"] is None else min(bucket["min_bw_gbs"], bw)
+                            bucket["max_bw_gbs"] = bw if bucket["max_bw_gbs"] is None else max(bucket["max_bw_gbs"], bw)
+        summary_rows = []
+        for b in sorted(transports.values(), key=lambda x: -x["total_size_mb"]):
+            row = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in b.items()}
+            if b["total_time_ms"] > 0:
+                row["weighted_bw_gbs"] = round(b["total_size_mb"] / b["total_time_ms"], 4)
+            summary_rows.append(row)
+        return ("communication_matrix", {
+            "source_id": source["source_id"], "relative_locator": source["relative_locator"],
+            "rank_key": source["rank_key"], "capture_id": source["capture_id"], "transports": summary_rows,
+        })
+    return None
+
+
+def _ancillary_csv(source, budget):
+    """Parse small Ascend summary CSVs (step_trace_time, api_statistic, hccl_statistic)."""
+    stem = Path(source["path"]).stem.lower()
+    if stem.startswith("step_trace_time"):
+        kind = "step_trace_time"
+    elif stem.startswith("api_statistic"):
+        kind = "api_statistic"
+    elif stem.startswith("hccl_statistic"):
+        kind = "hccl_statistic"
+    else:
+        return None
+    rows = []
+    with open(_check_path(source["path"]), "r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or len(reader.fieldnames) > 128:
+            return None
+        for idx, raw in enumerate(reader, 2):
+            budget.use()
+            if None in raw:
+                break
+            rows.append({k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in raw.items()})
+            if len(rows) >= 200:
+                break
+    return (kind, {"source_id": source["source_id"], "relative_locator": source["relative_locator"],
+                   "rank_key": source["rank_key"], "capture_id": source["capture_id"], "rows": rows})
+
+
 def _csv(source, budget):
     basename = Path(source["path"]).stem.lower()
+    if basename.startswith(("step_trace_time", "api_statistic", "hccl_statistic")):
+        return [], [], []
     family = next((family for family in ("kernel_details", "op_summary", "op_statistic", "step_trace") if basename.startswith(family)), None)
     if family is None:
         return [], [], ["Unrecognized CSV inventoried only"]
@@ -428,16 +665,42 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
         sources = _scan(input_roots, bounds)
         budget = _Budget(bounds)
         events, aggregate, notes = [], [], []
+        ancillary = {}
+        ancillary_seen = set()
         # Parse even shadowed recognized CSVs, boundedly, to validate and inventory
         # their own rank evidence before deciding whether they may contribute.
         csv_candidates = []
-        for source in sources:
+        # Prefer ASCEND_PROFILER_OUTPUT over PROF_*/analyze or mindstudio_profiler_output for ancillary files.
+        ordered_sources = sorted(sources, key=lambda s: ("ascend_profiler_output" not in s["relative_locator"].lower(), s["path"]))
+        for source in ordered_sources:
             fmt = source["format"]
             if fmt == "sqlite":
                 parsed, aggregated, limitations = _database(source, budget)
             elif fmt == "csv":
+                anc = _ancillary_csv(source, budget)
+                if anc is not None:
+                    akind, aval = anc
+                    akey = (akind, source["capture_id"], source["rank_key"])
+                    if akey not in ancillary_seen:
+                        ancillary_seen.add(akey)
+                        ancillary.setdefault(akind, []).append(aval)
+                        source["usage"] = "ancillary_summary"
+                    else:
+                        source["usage"] = "supplemental_not_counted"
+                    continue
                 parsed, aggregated, limitations = _csv(source, budget)
             elif fmt == "json":
+                anc = _ancillary_json(source)
+                if anc is not None:
+                    akind, aval = anc
+                    akey = (akind, source["capture_id"], source["rank_key"])
+                    if akey not in ancillary_seen:
+                        ancillary_seen.add(akey)
+                        ancillary.setdefault(akind, []).append(aval)
+                        source["usage"] = "ancillary_summary"
+                    else:
+                        source["usage"] = "supplemental_not_counted"
+                    continue
                 source["usage"] = "inventory_only"
                 notes.append("JSON/Chrome trace inventoried only; not deeply parsed")
                 continue
@@ -469,8 +732,8 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
                     raise EngineError("ambiguous_database", "Database rank evidence is ambiguous")
                 actual_db_keys[key] = source
         csv_primaries = set()
-        # Prefer actual per-call timeline CSVs to aggregates, then stable path order.
-        csv_candidates.sort(key=lambda item: (not bool(item[1]), item[0]["path"]))
+        # Prefer actual per-call timeline CSVs (kernel_details before op_summary) to aggregates.
+        csv_candidates.sort(key=lambda item: (not bool(item[1]), not Path(item[0]["path"]).stem.lower().startswith("kernel_details"), item[0]["path"]))
         for source, parsed, aggregated in csv_candidates:
             relevant = {(source["capture_id"], key) for key in source.get("rank_keys", [source["rank_key"]])}
             existing = set(actual_db_keys) | csv_primaries
@@ -484,21 +747,33 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
             events.extend(parsed)
             aggregate.extend(aggregated)
         rank_keys = sorted({e["rank_key"] for e in events} | {r["rank_key"] for r in aggregate})
+        comm_anc_ranks = {x["rank_key"] for x in ancillary.get("communication", [])} | {x["rank_key"] for x in ancillary.get("hccl_statistic", [])}
         ranks = []
         by_rank = {}
         for key in rank_keys:
             rank_events = [event for event in events if event["rank_key"] == key]
             node, rank = key.split(":", 1)
+            steps = sorted({e["step"] for e in rank_events if e.get("step") not in (None, "", "unknown")})
+            has_timeline = any(e["activity"] == "device" for e in rank_events)
+            has_comm = has_timeline and key in comm_anc_ranks and any(e.get("kind") == "communication" for e in rank_events)
+            has_pmu = any("pmu" in e and any(k.endswith("_ratio") or k == "cube_utilization" for k in e["pmu"]) for e in rank_events)
             ranks.append({"rank_key": key, "node_id": node, "rank_id": rank,
-                          "event_count": len(rank_events)})
-            by_rank[key] = {"device_timeline": any(e["activity"] == "device" for e in rank_events),
-                            "communication": False, "clock_alignment": False}
+                          "event_count": len(rank_events), "steps": steps})
+            by_rank[key] = {"device_timeline": has_timeline,
+                            "communication": has_comm, "clock_alignment": False, "pmu": has_pmu}
+        all_comm = bool(by_rank) and all(r["communication"] for r in by_rank.values())
         capabilities = {"device_timeline": any(r["device_timeline"] for r in by_rank.values()),
-                        "communication": False, "clock_alignment": False, "by_rank": by_rank,
-                        "aggregate_hotspots": bool(aggregate)}
-        notes.extend(["No cross-rank clock alignment is established", "Communication coverage is not proven; absence of communication is not zero"])
-        return {"sources": sources, "events": events, "capabilities": capabilities,
-                "limitations": list(dict.fromkeys(notes)), "ranks": ranks, "aggregate_rows": aggregate}
+                        "communication": all_comm, "clock_alignment": False,
+                        "pmu": any(r["pmu"] for r in by_rank.values()),
+                        "by_rank": by_rank, "aggregate_hotspots": bool(aggregate)}
+        notes.append("No cross-rank clock alignment is established")
+        if not all_comm:
+            notes.append("Communication coverage is not proven; absence of communication is not zero")
+        result = {"sources": sources, "events": events, "capabilities": capabilities,
+                  "limitations": list(dict.fromkeys(notes)), "ranks": ranks, "aggregate_rows": aggregate}
+        if ancillary:
+            result["ancillary"] = ancillary
+        return result
     except EngineError:
         raise
     except (OSError, UnicodeError, csv.Error, ValueError) as exc:
@@ -583,11 +858,20 @@ def summarize(events: list[dict], windows: list[dict] | None = None, top_n=20,
             group = hotspot_groups.setdefault(key, {"rank_key": rank, "window_id": window["window_id"],
                         "name": key[0], "kind": key[1], "shape": key[2], "dtype": key[3], "format": key[4],
                         "activity": key[5], "count": 0, "duration_ns": 0, "clipped_event_count": 0,
-                        "_durations": [], "locators": []})
+                        "_durations": [], "_pmu_w": {}, "_pmu_wt": {}, "_pmu_meta": {}, "locators": []})
             group["count"] += 1
-            group["duration_ns"] += b - a
+            dur = b - a
+            group["duration_ns"] += dur
             if complete:
-                group["_durations"].append(b - a)
+                group["_durations"].append(dur)
+                epmu = event.get("pmu")
+                if isinstance(epmu, dict):
+                    for pk, pv in epmu.items():
+                        if isinstance(pv, (int, float)):
+                            group["_pmu_w"][pk] = group["_pmu_w"].get(pk, 0.0) + pv * dur
+                            group["_pmu_wt"][pk] = group["_pmu_wt"].get(pk, 0) + dur
+                        elif isinstance(pv, str) and pk not in group["_pmu_meta"]:
+                            group["_pmu_meta"][pk] = pv
             else:
                 group["clipped_event_count"] += 1
             if len(group["locators"]) < 16 and event.get("locator") is not None:
@@ -635,5 +919,13 @@ def summarize(events: list[dict], windows: list[dict] | None = None, top_n=20,
         groups = sorted(hotspot_groups.values(), key=lambda group: (-group["duration_ns"], group["name"]))
         for group in groups[:top_n]:
             group["distribution"] = distribution(group.pop("_durations"))
+            pw, pwt, pmeta = group.pop("_pmu_w"), group.pop("_pmu_wt"), group.pop("_pmu_meta")
+            if pw or pmeta:
+                pmu_avg = {**pmeta}
+                for pk, total_w in pw.items():
+                    wt = pwt.get(pk, 0)
+                    if wt > 0:
+                        pmu_avg[pk] = round(total_w / wt, 4)
+                group["pmu_avg"] = pmu_avg
             hotspots.append(group)
     return {"rows": rows, "hotspots": hotspots, "limitations": list(dict.fromkeys(notes))}
