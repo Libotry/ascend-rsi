@@ -260,7 +260,9 @@ def _scan(roots, limits):
                 continue
             if not stat.S_ISREG(info.st_mode):
                 raise EngineError("unsupported_input", "Input contains a non-regular file")
-            if path.suffix.lower() not in (".db", ".sqlite", ".sqlite3", ".csv", ".json", ".yaml", ".yml", ".ini", ".cfg"):
+            suf = path.suffix.lower()
+            is_advisor_xlsx = suf == ".xlsx" and any(k in path.stem.lower() for k in ("advisor", "mstt"))
+            if suf not in (".db", ".sqlite", ".sqlite3", ".csv", ".json", ".yaml", ".yml", ".ini", ".cfg") and not is_advisor_xlsx:
                 continue
             key = os.path.normcase(str(path))
             if key in seen:
@@ -679,6 +681,7 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
         # Parse even shadowed recognized CSVs, boundedly, to validate and inventory
         # their own rank evidence before deciding whether they may contribute.
         csv_candidates = []
+        from .advisor_roofline import parse_advisor_xlsx
         from .comm_detail import parse_cluster_output, parse_group_mapping, parse_sqlite_hccl
         from .memory import parse_memory_csv, parse_sqlite_memory
         # Prefer ASCEND_PROFILER_OUTPUT over PROF_*/analyze or mindstudio_profiler_output for ancillary files.
@@ -731,6 +734,17 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
                     continue
                 source["usage"] = "inventory_only"
                 notes.append("JSON/Chrome trace inventoried only; not deeply parsed")
+                continue
+            elif fmt == "xlsx":
+                adv = parse_advisor_xlsx(source)
+                if adv is not None:
+                    akey = ("advisor", source["capture_id"], source["relative_locator"])
+                    if akey not in ancillary_seen:
+                        ancillary_seen.add(akey)
+                        ancillary.setdefault("advisor", []).append(adv)
+                        source["usage"] = "ancillary_summary"
+                else:
+                    source["usage"] = "inventory_only"
                 continue
             else:
                 source["usage"] = "configuration_evidence"
@@ -809,6 +823,7 @@ def collect(input_roots: list[str], limits: dict | None = None) -> dict:
                         "memory": has_any_mem,
                         "group_mapping": bool(ancillary.get("group_mapping")),
                         "cluster_summary": bool(ancillary.get("cluster_step_trace") or ancillary.get("cluster_communication")),
+                        "advisor": bool(ancillary.get("advisor")),
                         "by_rank": by_rank, "aggregate_hotspots": bool(aggregate)}
         notes.append("No cross-rank clock alignment is established")
         if not all_comm:

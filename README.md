@@ -46,9 +46,10 @@ python shared/scripts/analyze.py inspect --input /path/to/profile_dir --output /
 # 3. 不经模型的确定性总览事实分析（需要独立的新输出目录与显式窗口确认）
 python shared/scripts/analyze.py analyze --request request.json --facts-only
 
-# 4. 分阶段总控/专题分析流程（支持 correlate 下钻、memory 专题与双次 compare 对比）
-python shared/scripts/analyze.py prepare --request request.json
+# 4. 分阶段总控/专题分析流程（支持 --chip 标称 Roofline、correlate 下钻、dag 关键路径、memory 专题与双次 compare）
+python shared/scripts/analyze.py prepare --request request.json [--chip 910B3]
 python shared/scripts/analyze.py correlate --run-dir /path/to/run_dir --rank 1
+python shared/scripts/analyze.py dag --run-dir /path/to/run_dir --rank 0
 python shared/scripts/analyze.py topic --run-dir /path/to/run_dir --name overview
 python shared/scripts/analyze.py topic --run-dir /path/to/run_dir --name memory
 python shared/scripts/analyze.py validate-topic --run-dir /path/to/run_dir --result topic_draft.json

@@ -19,6 +19,7 @@
     "va-profile-observation/1.0",
     "va-profile-topic-result/1.0",
     "va-profile-correlation/1.0",
+    "va-profile-dag/1.0",
     "va-profile-compare/1.0",
     "va-profile-result/1.0"
   ],

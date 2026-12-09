@@ -140,9 +140,15 @@ def request(value):
     if not isinstance(privacy, dict) or privacy.get("mode") not in {"strict_offline", "external_llm_authorized"}: raise Error("INVALID_PRIVACY", "explicit supported privacy mode required", 2)
     if privacy["mode"] == "external_llm_authorized" and not all(privacy.get(k) for k in ("provider", "authorization_ref", "allowed_fields")):
         raise Error("INVALID_PRIVACY", "remote mode requires provider, authorization_ref and allowed_fields", 2)
-    return {"schema_version": "va-profile-request/1.0", "input_roots": [str(p) for p in roots], "output_root": str(out),
-            "goal": goal, "topics": topics, "window_selection": selection, "budgets": budgets, "top_n": top_n,
-            "phase": value.get("phase", "unknown"), "privacy": privacy, "expected_ranks": value.get("expected_ranks")}
+    chip = value.get("chip")
+    if chip is not None and (not isinstance(chip, str) or not chip.strip()):
+        raise Error("INVALID_REQUEST", "chip must be a nonempty chip preset string (e.g. 910B3)", 2)
+    req_out = {"schema_version": "va-profile-request/1.0", "input_roots": [str(p) for p in roots], "output_root": str(out),
+               "goal": goal, "topics": topics, "window_selection": selection, "budgets": budgets, "top_n": top_n,
+               "phase": value.get("phase", "unknown"), "privacy": privacy, "expected_ranks": value.get("expected_ranks")}
+    if chip is not None:
+        req_out["chip"] = chip.strip()
+    return req_out
 
 
 def extract(run, req):
@@ -707,6 +713,79 @@ def render_summary(result, context, inventory):
             if cs.get("free_spread"):
                 lines.append(f"  - Free 空隙跨度：最小 Rank {clean_text(cs['free_spread']['min'][0])} ({cs['free_spread']['min'][1]}) ~ 最大 Rank {clean_text(cs['free_spread']['max'][0])} ({cs['free_spread']['max'][1]})")
 
+    # Stream operator sequence patterns, candidate segments, advisor workbooks, Roofline, and DAG critical path
+    sp_data = (anc.get("stream_patterns") or {}).get("by_rank") or {}
+    if sp_data:
+        sp_rank = rep_rank if rep_rank in sp_data else sorted(sp_data)[0]
+        sp = sp_data[sp_rank]
+        if sp.get("conversion_chain_count") or sp.get("small_burst_count") or sp.get("top_same_stream_pairs"):
+            lines += ["", f"## 四（续）、同流算子序列与小算子簇扫描（{clean_text(_short_rank(sp_rank))}，未验证融合候选）", ""]
+            lines.append(
+                f"- **同流转换/Cast 链**：{sp.get('conversion_chain_count', 0)} 条（合计 {sp.get('conversion_chain_total_ms', 0)} ms）；"
+                f"**小算子连续簇**（≤25 us 且间隔 ≤50 us）：{sp.get('small_burst_count', 0)} 簇（共 {sp.get('small_burst_kernels_total', 0)} 个算子，最长连续 {sp.get('max_burst_length', 0)} 个，合计 {sp.get('small_burst_total_ms', 0)} ms）。"
+            )
+            if sp.get("top_same_stream_pairs"):
+                lines += ["", "| 同流高频相邻算子对 | 次数 | 累计耗时 | Stream |", "|---|---:|---:|---|"]
+                for pair in sp["top_same_stream_pairs"][:6]:
+                    lines.append(f"| {clean_text(' → '.join(pair['sequence']))} | {pair['count']} | {pair['duration_ms']} ms | {clean_text(','.join(pair['streams']))} |")
+
+    cseg = anc.get("candidate_segments") or {}
+    if cseg.get("candidate_segments"):
+        lines += ["", "## 四（续）、候选分段与阶段切分（启发式参考）", ""]
+        if cseg.get("note"):
+            lines.append(f"- {clean_text(cseg['note'])}")
+        for seg in cseg["candidate_segments"][:8]:
+            lines.append(
+                f"- `{clean_text(seg['segment_id'])}`（{clean_text(seg['source'])}）：**{clean_text(seg['regime'])}**，"
+                f"时长 {seg['duration_ms']} ms，包含 {seg['event_count']} 个设备事件。"
+            )
+
+    advisors = anc.get("advisor") or []
+    if advisors:
+        lines += ["", "## 四（续）、已有官方 Advisor 报表交叉参考（mstt_advisor）", ""]
+        for adv in advisors[:3]:
+            lines.append(f"- 文件 `{clean_text(adv['relative_locator'])}`（共 {adv['sheet_count']} 个工作表，仅作交叉参考）：")
+            for sh in (adv.get("sheets") or [])[:6]:
+                lines.append(f"  - 工作表 **{clean_text(sh['sheet_name'])}**（类别 `{sh['category']}`，{sh['row_count']} 行）")
+                for row in (sh.get("sample_rows") or [])[:2]:
+                    preview = "，".join(f"{k}={v}" for k, v in list(row.items())[:4])
+                    lines.append(f"    - {clean_text(preview)}")
+
+    rf = anc.get("roofline") or {}
+    if rf.get("status") == "ok" and rf.get("items"):
+        lines += ["", f"## 四（续）、标称 Roofline 参考（显式指定芯片：{clean_text(rf['chip'])}）", "",
+                  f"- 口径说明：{clean_text(rf.get('note', ''))}", "",
+                  "| 算子 | 形状 (MxKxN) | 精度 | 累计耗时 | 理论AI (Op/B) | 芯片拐点 | 标称位置 | 实测占比 (算力/带宽) |",
+                  "|---|---|---|---:|---:|---:|---|---|"]
+        for it in rf["items"][:8]:
+            if it.get("roofline_status") == "nominal_reference":
+                side_cn = "偏访存侧 (Memory)" if it["roofline_side"] == "memory_side_nominal" else "偏算力侧 (Compute)"
+                pct_s = f"{it['nominal_peak_pct']}% / {it['nominal_hbm_bw_pct']}%"
+                lines.append(
+                    f"| {clean_text(it['name'])} | {clean_text(it['shape'])} | {it['precision']} | {it['duration_ms']} ms | "
+                    f"{it['arithmetic_intensity_ops_per_byte']} | {it['chip_ridge_point']} | {side_cn} | {pct_s} |"
+                )
+
+    dags = result.get("dags") or []
+    if dags:
+        lines += ["", "## 四（续）、多流 Event DAG 关键路径分析（dag）", ""]
+        for dg in dags:
+            cp = dg.get("critical_path") or {}
+            rep_d = dg.get("aclgraph_replay") or {}
+            lines.append(
+                f"- **{clean_text(_short_rank(dg.get('rank_key')))}**（{dg.get('node_count', 0)} 个节点，{dg.get('stream_count', 0)} 条流，"
+                f"同流 FIFO 边 {dg.get('fifo_edges', 0)} 条，显式跨流同步边 **{dg.get('explicit_cross_stream_edges', 0)}** 条）："
+            )
+            if cp:
+                bd = cp.get("breakdown_ms") or {}
+                lines.append(
+                    f"  - 关键路径执行总长 **{cp.get('exec_duration_ms')} ms**（占窗口 {cp.get('exec_share_of_window_pct')}%），"
+                    f"路径内空隙 {cp.get('edge_gap_ms')} ms；构成：计算 {bd.get('compute')} ms / 通信 {bd.get('communication')} ms / 其他 {bd.get('other')} ms。"
+                )
+                doms = "、".join(f"Stream {d['stream_id']} ({d['duration_ms']} ms)" for d in (cp.get("dominant_streams") or [])[:4])
+                if doms:
+                    lines.append(f"  - 主导关键流：{clean_text(doms)}；ACLGraph 重放标记：`{rep_d.get('replay_detected')}`。")
+
     lines += ["", "## 五、建议下一步怎么查（按优先级，均未自动执行）", ""]
     if system_host_bound:
         lines.append("1. **P0（最高优先）排查全机 Host/CPU 下发瓶颈**：先对比关闭 `with_stack=true` 后的单步耗时（排除 30 万级 Python 栈采样开销）；其次排查高频小 CPU 算子（如数千次 `aten::empty`/`empty_tensor`/`record_event`/`wait_event`/`aten::view`），评估图模式（ACLGraph）/算子融合/减少临时张量与事件同步。")
@@ -764,10 +843,16 @@ def _finalize_locked(run, generate_topics=False):
     if corr_dir.is_dir():
         for cf in sorted(corr_dir.glob("*.json")):
             correlations.append(load(cf))
+    dags = []
+    dag_dir = run / "dags"
+    if dag_dir.is_dir():
+        for df in sorted(dag_dir.glob("*.json")):
+            dags.append(load(df))
     result = {"schema_version": "va-profile-result/1.0", "run_id": run.name, "execution_status": "completed", "analysis_quality": quality,
               "context_hash": context["context_hash"], "privacy": req["privacy"], "reasoning_mode": "evidence_rules",
               "topics": topics, "observations": load(run / "observations.json"), "limitations": context.get("limitations", []),
               **({"correlations": correlations} if correlations else {}),
+              **({"dags": dags} if dags else {}),
               "provenance": {"package_version": __version__, "network_requests": 0, "npu_workloads": 0, "source_identity": "metadata"}}
     report = render(result, context, inv)
     temporary = run / ".report.tmp"
@@ -938,18 +1023,114 @@ def run_compare(baseline_dir, candidate_dir, output_dir):
     return comp, out
 
 
+def run_dag(run, rank_arg=None, output_file=None):
+    context = load(run / "context.json"); verify_sources(context)
+    inv = load(run / "inventory.json")
+    rows = [r for r in ((context.get("summary") or {}).get("rows") or []) if r.get("available")]
+    if not rows:
+        raise Error("INSUFFICIENT_DATA", "no available timed device window for DAG analysis", 2)
+    if rank_arg:
+        matches = [r for r in rows if r["rank_key"] == rank_arg or r["rank_key"].endswith(":" + str(rank_arg))]
+        if not matches:
+            raise Error("INVALID_REQUEST", f"rank not found in frozen summary: {rank_arg}", 2)
+        if len({m["rank_key"] for m in matches}) > 1:
+            raise Error("INVALID_REQUEST", f"ambiguous rank selector; use full node:rank: {rank_arg}", 2)
+        target_row = max(matches, key=lambda r: int(r.get("observed_span_ns") or 0))
+    else:
+        target_row = max(rows, key=lambda r: int(r.get("observed_span_ns") or 0))
+    rank_key = target_row["rank_key"]
+    sources = inv.get("sources") or []
+    rank_sources = [s for s in sources if s.get("rank_key") == rank_key or rank_key in (s.get("rank_keys") or [])]
+    db_src = next((s for s in rank_sources if s.get("format") == "sqlite"), None)
+    primary_src = next((s for s in rank_sources if s.get("usage") == "primary"), None)
+    trace_candidates = [
+        s for s in rank_sources
+        if s.get("format") == "json" and s.get("usage") == "inventory_only"
+        and Path(s["path"]).stem.lower().startswith(("trace_view", "msprof"))
+    ]
+    trace_candidates.sort(key=lambda s: (not Path(s["path"]).stem.lower().startswith("trace_view"), s["path"]))
+    trace_src = trace_candidates[0] if trace_candidates else None
+    if not db_src and not primary_src:
+        raise Error("UNSUPPORTED_DAG", f"no SQLite DB or primary timeline available for {rank_key}", 2)
+    req = load(run / "request.json")
+    timeout_s = req.get("budgets", {}).get("timeout_s", 300)
+    spec = {
+        "mode": "dag",
+        "rank_key": rank_key,
+        "window": {"window_id": target_row["window_id"], "start_ns": str(target_row["start_ns"]), "end_ns": str(target_row["end_ns"])},
+        "db_path": db_src["path"] if db_src else None,
+        "primary_path": primary_src["path"] if (primary_src and not db_src) else None,
+        "trace_path": trace_src["path"] if (trace_src and not db_src) else None,
+        "timeout_s": timeout_s,
+    }
+    if output_file is not None:
+        out_path = Path(output_file).expanduser().absolute()
+        if str(output_file).startswith(("\\\\", "//")):
+            raise Error("PATH_ESCAPE", "network paths are not supported", 2)
+        for comp in (out_path, *out_path.parents):
+            if comp.is_symlink() or (comp.exists() and getattr(comp.lstat(), "st_file_attributes", 0) & 0x400):
+                raise Error("PATH_ESCAPE", "symlink/reparse output path not supported", 2)
+        out_path = out_path.resolve()
+        if out_path == run or out_path.is_relative_to(run):
+            raise Error("OUTPUT_CONFLICT", "external --output must be outside the run directory", 2)
+        with tempfile.TemporaryDirectory(prefix="dag-") as scratch:
+            sdir = Path(scratch)
+            save(sdir / "dag-request.json", spec)
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(ROOT))
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "ascend_rsi.worker", str(sdir / "dag-request.json"), str(sdir / "dag-result.json")],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env, cwd=str(ROOT),
+            )
+            try:
+                _, stderr = proc.communicate(timeout=timeout_s)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                proc.kill(); proc.wait(timeout=2)
+                raise Error("QUERY_TIMEOUT", "DAG worker terminated", 1)
+            if proc.returncode:
+                raise Error("DAG_FAILED", (stderr or "DAG worker failed")[-8000:])
+            dag_res = load(sdir / "dag-result.json")
+            dag_res["context_hash"] = context["context_hash"]
+            save(out_path, dag_res)
+            return dag_res, out_path
+    with locked(run):
+        if (run / "result.json").exists():
+            raise Error("OUTPUT_CONFLICT", "finalized run is immutable; pass --output FILE or run dag before finalize")
+        save(run / "dag-worker-request.json", spec)
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(ROOT))
+        with (run / "dag-worker.stdout.log").open("w", encoding="utf-8") as stdout, (run / "dag-worker.stderr.log").open("w", encoding="utf-8") as stderr:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "ascend_rsi.worker", str(run / "dag-worker-request.json"), str(run / "dag-worker-result.json")],
+                stdout=stdout, stderr=stderr, env=env, cwd=str(ROOT),
+            )
+            try:
+                code = proc.wait(timeout=timeout_s)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                proc.kill(); proc.wait(timeout=2)
+                raise Error("QUERY_TIMEOUT", "DAG worker terminated", 1)
+        if code:
+            detail = (run / "dag-worker.stderr.log").read_text(encoding="utf-8", errors="replace")[-8000:]
+            raise Error("DAG_FAILED", detail or "DAG worker failed")
+        dag_res = load(run / "dag-worker-result.json")
+        dag_res["context_hash"] = context["context_hash"]
+        safe = re.sub(r"[^a-zA-Z0-9._-]", "_", rank_key)
+        dest = run / "dags" / (safe + ".json")
+        save(dest, dag_res)
+        return dag_res, dest
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     d = sub.add_parser("doctor"); d.add_argument("--package-root")
     i = sub.add_parser("inspect"); i.add_argument("--input", action="append", required=True); i.add_argument("--output", required=True)
     for name in ("prepare", "analyze"):
-        c = sub.add_parser(name); c.add_argument("--request", required=True); c.add_argument("--resume", action="store_true")
+        c = sub.add_parser(name); c.add_argument("--request", required=True); c.add_argument("--resume", action="store_true"); c.add_argument("--chip")
         if name == "analyze": c.add_argument("--facts-only", action="store_true", required=True)
         w = c.add_mutually_exclusive_group(); w.add_argument("--full-range", action="store_true"); w.add_argument("--steps", nargs="+"); w.add_argument("--window-ns")
     t = sub.add_parser("topic"); t.add_argument("--run-dir", required=True); t.add_argument("--name", choices=TOPICS, required=True)
     v = sub.add_parser("validate-topic"); v.add_argument("--run-dir", required=True); v.add_argument("--result", required=True)
     cr = sub.add_parser("correlate"); cr.add_argument("--run-dir", required=True); cr.add_argument("--rank"); cr.add_argument("--min-gap-ms", type=float, default=1.0); cr.add_argument("--top-gaps", type=int, default=10); cr.add_argument("--max-calls", type=int, default=50); cr.add_argument("--output")
+    dg = sub.add_parser("dag"); dg.add_argument("--run-dir", required=True); dg.add_argument("--rank"); dg.add_argument("--output")
     cp = sub.add_parser("compare"); cp.add_argument("--baseline", required=True); cp.add_argument("--candidate", required=True); cp.add_argument("--output", required=True)
     f = sub.add_parser("finalize"); f.add_argument("--run-dir", required=True)
     return p
@@ -974,6 +1155,9 @@ def main(argv=None):
                 if selection:
                     if raw.get("window_selection") and raw["window_selection"] != selection: raise Error("INVALID_WINDOW", "request and CLI selections conflict", 2)
                     raw["window_selection"] = selection
+                if getattr(args, "chip", None):
+                    if raw.get("chip") and raw["chip"] != args.chip: raise Error("INVALID_REQUEST", "request and CLI --chip conflict", 2)
+                    raw["chip"] = args.chip
             req = request(raw)
             if args.command == "analyze" and any(x != "overview" for x in req["topics"]): raise Error("INVALID_REQUEST", "facts-only accepts overview; use prepare/topic for specialist checks", 2)
             run = prepare(req, getattr(args, "resume", False))
@@ -993,6 +1177,14 @@ def main(argv=None):
                                        top_gaps=args.top_gaps, max_calls=args.max_calls, output_file=args.output)
             print(json.dumps({"status": "correlation_ready", "rank_key": corr["rank_key"], "backend": corr["backend"],
                               "gaps_found": len(corr.get("device_gaps") or []), "correlation_path": str(dest)}))
+            return 0
+        elif args.command == "dag":
+            run = Path(args.run_dir).resolve()
+            dag_res, dest = run_dag(run, rank_arg=args.rank, output_file=args.output)
+            cp = dag_res.get("critical_path") or {}
+            print(json.dumps({"status": "dag_ready", "rank_key": dag_res["rank_key"], "backend": dag_res["backend"],
+                              "streams": dag_res.get("stream_count", 0), "cross_stream_edges": dag_res.get("explicit_cross_stream_edges", 0),
+                              "critical_path_ms": cp.get("exec_duration_ms"), "dag_path": str(dest)}))
             return 0
         elif args.command == "compare":
             result, out_dir = run_compare(args.baseline, args.candidate, args.output)

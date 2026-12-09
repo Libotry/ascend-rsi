@@ -13,6 +13,7 @@
 | `prepare --request FILE` | 冻结 context/plan/facts；缺窗口返回 NEEDS_WINDOW；不能自行 full-range |
 | `topic --run-dir RUN --name TOPIC` | TOPIC 为 overview/compute/communication/schedule/memory，产生确定性事实/候选 |
 | `correlate --run-dir RUN [--rank R] [--min-gap-ms N]` | 在冻结窗口内对指定 Rank 做只读 Host↔Device 关联（SQLite DB 或流式 `trace_view.json`），定位设备空窗与下发时延；`finalize` 前写入 `RUN/correlations/` 自动并入三件套，已提交 Run 仅允许 `--output FILE` 只读导出 |
+| `dag --run-dir RUN [--rank R] [--output FILE]` | 在冻结窗口内构建同流 FIFO + 显式跨流 Event 同步边的多流 DAG 关键路径，并检测 ACLGraph 重复任务重放；`finalize` 前写入 `RUN/dags/` 并入三件套 |
 | `compare --baseline RUN_A --candidate RUN_B --output OUT` | 只读对比两次离线 Run 的整步/计算/通信/空窗/显存/Host 及算子变化，在新目录同级原子发布 `summary.md`、`report.md`、`result.json`（`va-profile-compare/1.0`） |
 | `validate-topic --run-dir RUN --result FILE` | 所有 Skill 草案检查 schema/context/scope/引用/数值；被拒绝条目不进正式结果 |
 | `finalize --run-dir RUN` | 汇总已校验专题；在运行根目录同级原子发布 `result.json`、`report.md` 与 `summary.md`（大白话解读），不重算原数据 |

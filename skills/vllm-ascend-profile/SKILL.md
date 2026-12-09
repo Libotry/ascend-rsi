@@ -21,9 +21,9 @@ description: 对既有 vLLM-Ascend 离线 profiling 导出产物进行总控分�
 |---|---|
 | 全面分析 | [validate](<../vllm-ascend-profile-validate/SKILL.md>) → [overview](<../vllm-ascend-profile-overview/SKILL.md>) → 根据事实最多三个专题 |
 | 仅校验 | [validate](<../vllm-ascend-profile-validate/SKILL.md>) 后停止，不要求窗口 |
-| 算子/Shape/转换/融合候选 | validate → [compute](<../vllm-ascend-profile-compute/SKILL.md>) |
+| 算子/Shape/转换/融合候选 | validate → [compute](<../vllm-ascend-profile-compute/SKILL.md>)（自动扫描同流 Cast/小算子簇、支持已有 `mstt_advisor_*.xlsx` 交叉参考及显式 `--chip` 标称 Roofline） |
 | 通信/HCCL/快慢 Rank | validate → 必要 overview → [communication](<../vllm-ascend-profile-communication/SKILL.md>)（支持 SQLite HCCL 逐实例、并行通信域映射、`cluster_analysis_output` 及同机单调时钟起跑偏移估算） |
-| 空泡/API慢/Host下发 | validate → overview → [schedule](<../vllm-ascend-profile-schedule/SKILL.md>)（可配合 `correlate` 下钻） |
+| 空泡/API慢/Host下发/多流DAG | validate → overview → [schedule](<../vllm-ascend-profile-schedule/SKILL.md>)（可配合 `correlate` 下钻 Host 空窗与 `dag` 构建多流关键路径） |
 | 显存/KV Cache/碎片 | validate → `topic --name memory`（读取 `memory_record`/`operator_memory`/`npu_module_mem` 或 SQLite `MEMORY_RECORD`；`profile_memory=false` 时回执 `not_applicable`） |
 | 双次优化前后对比 | 对两次已完成 Run 调用 `compare --baseline RUN_A --candidate RUN_B --output OUT`，同级输出 `summary.md`/`report.md`/`result.json` |
 

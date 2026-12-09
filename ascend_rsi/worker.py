@@ -71,6 +71,30 @@ def main():
         output_path.write_text(json.dumps(corr, ensure_ascii=False, default=str), encoding="utf-8")
         return
 
+    if spec.get("mode") == "dag":
+        from .dag import analyze_dag_events, analyze_dag_sqlite
+        from .engine import EngineError, collect
+        win = spec["window"]
+        rank_key = spec["rank_key"]
+        start_ns, end_ns = int(win["start_ns"]), int(win["end_ns"])
+        timeout_s = float(spec.get("timeout_s", 120.0))
+        if spec.get("db_path"):
+            dag_res = analyze_dag_sqlite(
+                Path(spec["db_path"]), rank_key=rank_key, window_id=str(win["window_id"]),
+                start_ns=start_ns, end_ns=end_ns, timeout_s=timeout_s,
+            )
+        elif spec.get("primary_path"):
+            bundle = collect([spec["primary_path"]])
+            trace_p = Path(spec["trace_path"]) if spec.get("trace_path") else None
+            dag_res = analyze_dag_events(
+                bundle.get("events", []), trace_path=trace_p, rank_key=rank_key,
+                window_id=str(win["window_id"]), start_ns=start_ns, end_ns=end_ns, timeout_s=timeout_s,
+            )
+        else:
+            raise EngineError("NO_DAG_SOURCE", "No SQLite DB or primary device timeline available for DAG analysis")
+        output_path.write_text(json.dumps(dag_res, ensure_ascii=False, default=str), encoding="utf-8")
+        return
+
     from .engine import collect, summarize
     budgets = spec.get("budgets", {})
     limits = {k: v for k, v in budgets.items() if k in {"max_files", "max_depth", "max_rows", "max_bytes", "max_entries", "max_field_bytes", "max_sql_steps"}}
@@ -111,7 +135,9 @@ def main():
                 + (f" (+{len(missing_pairs) - 16} more)" if len(missing_pairs) > 16 else "")
             )
     summary = summarize(events, windows=windows, top_n=spec.get("top_n", 20), capabilities=bundle.get("capabilities")) if kind else None
+    from .advisor_roofline import compute_roofline
     from .clock_phase import analyze_same_node_clocks, infer_phase_hints
+    from .patterns import scan_stream_patterns, segment_timeline
     anc = bundle.setdefault("ancillary", {})
     if anc.get("profiler_info"):
         clock_info = analyze_same_node_clocks(anc["profiler_info"], (summary or {}).get("rows"))
@@ -120,6 +146,11 @@ def main():
             bundle.setdefault("capabilities", {})["clock_alignment"] = "same_node_verified"
     if summary and summary.get("hotspots"):
         anc["phase_hint"] = infer_phase_hints(summary["hotspots"])
+        if spec.get("chip"):
+            anc["roofline"] = compute_roofline(summary["hotspots"], chip_name=spec.get("chip"))
+    if events:
+        anc["stream_patterns"] = scan_stream_patterns(events)
+        anc["candidate_segments"] = segment_timeline(events)
     if not anc:
         bundle.pop("ancillary", None)
     # Event rows remain local evidence; do not return the entire trace to the host.

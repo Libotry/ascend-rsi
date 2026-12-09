@@ -18,9 +18,9 @@ P 从显式包根或当前 Skill 真实路径向上最多四层 manifest 解析�
 1. 调用 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name compute`，保持冻结范围，不自行编 SQL 或计算新数值。
 2. 先建类型/引擎/流/Top 变体总览，再下钻指定算子。多 Rank 只在同角色、同 workload 内选目标并说明依据，不按全局最大累加时间直接判慢卡。
 3. kernel_name+Shape+dtype+format 分变体；未知 null。设备 work_share 分母为同范围累计工作量，不是 wall 或收益。完整调用才进分布；聚合 CSV 不还原分位数。
-4. 同流加明确依赖才能检查转换/小算子序列；跨流全局时间邻近不拼链。高 Cast/TransData 工作量只能支持候选，不证明冗余/可融合。
-5. 有兼容 PMU/字节/FLOPs/适用峰值证据才提出 Bound 假设；缺则只报热点。AI_CORE 标签、算子名、低 ratio 不证明算力/访存饱和；不猜芯片常数。
-6. 仅把已登记同 scope advisor 产物作交叉证据，检查实际工作表/非空字段并按时间影响排序；无 advisor 继续可用事实，不自动运行或安装工具。
+4. 同流加明确依赖才能检查转换/小算子序列；跨流全局时间邻近不拼链。引擎自动扫描同流 Cast/小算子簇与高频相邻对，仅作未验证融合候选，不证明语义冗余。
+5. 仅在用户显式指定 `--chip <型号>`（如 `910B3`）且算子具备标准 GEMM `MxKxN` 与明确 `dtype` 时输出标称 Roofline 参考位置（并与实测 PMU 交叉呈现）；缺芯片型号或融合算子不猜常数，只报热点与 PMU 管道比例。
+6. 仅把已登记同 scope 的 `mstt_advisor_*.xlsx`（纯标准库只读解析）作交叉证据，检查实际工作表/非空字段并按时间影响排序；无 advisor 继续可用事实，不自动运行或安装工具。
 7. Facts 用 Observation；Findings 分 fact/hypothesis/recommendation、反证与置信理由。请求检查缺能力必须回执，不能删除必需项。
 
 ## 路由与交付
