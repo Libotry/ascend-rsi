@@ -8,7 +8,9 @@
 - 原版权：**Copyright (c) 2026 vllm-ascend-workspace**。
 - 完整许可/免责声明：[MIT LICENSE](<third_party/profiler/LICENSE>)；完整原文快照：[README](<third_party/profiler/README.md>)。
 - 文本实际复用：显式窗口、整数纳秒区间并集、busy/sum/span/未覆盖区分、完整调用分布、按变体分组、单权威源去重、重复 globalTaskId 保护，改写入[指标规程](<shared/references/metrics-contract.md>)与相关 Skill。
-- 代码实际复用：源 `mindie_profiler/accounting.py` 的 `merge_intervals`、`union_length`、`subtract_length` 由[intervals 模块](<ascend_rsi/intervals.py>)按固定版本提取，保留 MIT 头，只删减相应 docstring；不是整个 profiler 后端替代，Type7/distribution 由本包独立实现，不声称源自上游 percentile。
+- 代码实际复用与思路借鉴：
+  - 源 `mindie_profiler/accounting.py` 的 `merge_intervals`、`union_length`、`subtract_length` 由[intervals 模块](<ascend_rsi/intervals.py>)按固定版本提取，保留 MIT 头，只删减相应 docstring；Type7/distribution 由本包独立实现，不声称源自上游 percentile。
+  - 源 `mindie_profiler/correlate.py`、`correlate_index.py`、`sources_trace_stream.py` 的显式 connectionId 关联、严格栈唯一性、ACLGraph 重复 `globalTaskId` 保护、设备空窗 Host 证据归因及流式 Chrome trace 读取思路，改编为纯标准库零依赖离线模块[correlate 模块](<ascend_rsi/correlate.py>)，保留 MIT 归属说明。
 - 不复用上游采集、benchmark、NPU、sim、服务/设备管理操作。
 
 ## 2. Ascend/msagent — MulanPSL-2.0

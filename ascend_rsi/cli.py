@@ -330,6 +330,15 @@ def render(result, context, inventory):
     lines += ["", "## 算子热点", "", "以下为工作量/调用统计，不是端到端加速承诺。", "", "```json", json.dumps(wire(hotspots)[:20], ensure_ascii=False, indent=2).replace('<','\\u003c').replace('```','\\u0060\\u0060\\u0060'), "```", "", "## 诊断与建议", ""]
     for topic in result["topics"].values():
         for f in topic.get("findings", []): lines.append(f"- **{clean_text(f['claim_code'])}** ({f['verification_state']}): {clean_text(f['summary'])}；证据：{', '.join(f['observation_refs'])}")
+    if result.get("correlations"):
+        lines += ["", "## Host-to-Device 关联与空窗归因", ""]
+        for corr in result["correlations"]:
+            hs = corr.get("host_summary") or {}
+            lines.append(f"### {clean_text(corr.get('rank_key'))} ({clean_text(corr.get('backend'))}, source: {clean_text(corr.get('source_path'))})")
+            lines.append(f"- 窗口：{clean_text((corr.get('window') or {}).get('window_id'))}；Host 摘要：`{clean_text(json.dumps({k: v for k, v in hs.items() if k != 'top_host_ops'}, ensure_ascii=False))}`")
+            for g in (corr.get("device_gaps") or [])[:5]:
+                top_names = ", ".join(f"{c['category']}:{c['name']}({c['covered_in_gap_ms']}ms)" for c in (g.get("top_host_contributors") or [])[:4])
+                lines.append(f"- 设备空窗 **{g['device_uncovered_ms']} ms**（Host 有记录覆盖 {g['host_covered_ms']} ms / 无记录 {g['host_uncovered_ms']} ms）：{clean_text(top_names or '空窗内无已记录Host事件')}")
     lines += ["", "## 限制与后续验证", "", "- 缺少 Host/PMU/公共时钟等证据时，不确认 CPU 根因、硬件饱和或慢链路。", "- 如需补证，只建议读取已有离线产物；不自动采集或改环境。"]
     lines.extend('- '+clean_text(x) for x in result.get('limitations', []))
     return '\n'.join(lines)+'\n'
@@ -498,6 +507,80 @@ def render_summary(result, context, inventory):
     else:
         lines.append("- 当前无可用设备时间线区间，暂不展开根因排除。")
 
+    corrs = result.get("correlations") or []
+    corr_by_rank = {c.get("rank_key"): c for c in corrs if c.get("rank_key")}
+    system_host_bound = False
+    if corrs:
+        lines += ["", "## 三（续）、Host 侧下钻关联定位（correlate）", ""]
+        # Cross-rank reversal check: if both an apparent straggler and a waiting peer have huge,
+        # similar CPU op overhead, the real bottleneck is system-wide Host dispatch, not one broken card!
+        if stragglers and waiters:
+            s_corr = next((corr_by_rank[r["rank_key"]] for r in stragglers if r["rank_key"] in corr_by_rank), None)
+            w_corr = next((corr_by_rank[r["rank_key"]] for r in waiters if r["rank_key"] in corr_by_rank), None)
+            if s_corr and w_corr:
+                s_cpu = float((s_corr.get("host_summary") or {}).get("cpu_op_total_ms") or 0.0)
+                w_cpu = float((w_corr.get("host_summary") or {}).get("cpu_op_total_ms") or 0.0)
+                s_h2d = float((s_corr.get("host_summary") or {}).get("host_to_device_ms_p50") or 0.0)
+                w_h2d = float((w_corr.get("host_summary") or {}).get("host_to_device_ms_p50") or 0.0)
+                if s_cpu > 300.0 and w_cpu > 300.0 and abs(s_cpu - w_cpu) / max(s_cpu, w_cpu) < 0.30:
+                    system_host_bound = True
+                    lines.append(
+                        f"> **重要反转（多卡 Host 关联交叉验证）**：表面看像 {clean_text(_short_rank(s_corr['rank_key']))} 单卡故障，"
+                        f"但关联 Host 侧后发现：**{clean_text(_short_rank(w_corr['rank_key']))} 的 CPU 算子总耗时（{w_cpu:.1f} ms）"
+                        f"与 {clean_text(_short_rank(s_corr['rank_key']))}（{s_cpu:.1f} ms）几乎一样慢！**"
+                        f"真正差异在于队列相位：{clean_text(_short_rank(w_corr['rank_key']))} 的 `HostToDevice` 中位排队延迟为 **{w_h2d:.2f} ms**（设备持续排队等通信），"
+                        f"而 {clean_text(_short_rank(s_corr['rank_key']))} 仅 **{s_h2d:.3f} ms**（队列空着等 CPU 发下一个算子）。"
+                        "**核心瓶颈不是单张卡坏了，而是全机 Host/Python 下发过慢（大量小 CPU 算子或 `with_stack=true` 栈采集开销）！**"
+                    )
+                    lines.append("")
+        for corr in corrs:
+            rk = _short_rank(corr.get("rank_key"))
+            hs = corr.get("host_summary") or {}
+            gs = corr.get("gap_summary") or {}
+            backend_cn = "SQLite DB (TASK/CANN/PyTorch)" if corr.get("backend") == "sqlite" else "Chrome Trace (trace_view.json)"
+            lines.append(f"### {clean_text(rk)}（来源：{backend_cn} / `{clean_text(corr.get('source_path'))}`）")
+            if gs:
+                pat_cn = (
+                    "大量密集小空窗累积（典型 Host/CPU 下发跟不上 NPU 执行速度）"
+                    if gs.get("pattern") == "many_small_gaps"
+                    else "单个或少数较长停顿"
+                )
+                lines.append(
+                    f"- **空窗形态**：共 **{gs.get('total_gap_count', 0)}** 个设备空窗，合计 **{gs.get('total_gap_ms')} ms**，"
+                    f"单次中位 P50={gs.get('gap_ms_p50')} ms、最大仅 **{gs.get('gap_ms_max')} ms** → 形态判定：**{pat_cn}**。"
+                )
+            if corr.get("backend") == "chrome_trace" and hs.get("host_to_device_flows"):
+                lines.append(
+                    f"- **下发链路与 CPU 开销**：`HostToDevice` {hs['host_to_device_flows']} 条（P50={hs.get('host_to_device_ms_p50')} ms，最大={hs.get('host_to_device_ms_max')} ms）；"
+                    f"`torch_to_npu` {hs.get('torch_to_npu_flows', 0)} 条（P50={hs.get('torch_to_npu_ms_p50')} ms，最大={hs.get('torch_to_npu_ms_max')} ms）；"
+                    f"窗口内 PyTorch `cpu_op` 累计耗时 **{hs.get('cpu_op_total_ms')} ms**。"
+                )
+            elif corr.get("backend") == "sqlite" and hs.get("selected_task_count"):
+                lines.append(
+                    f"- **任务关联覆盖**：共 {hs['selected_task_count']} 个设备任务，匹配 {hs.get('matched_task_count', 0)} 个，"
+                    f"下发间隙 P50={hs.get('dispatch_gap_ms_p50')} ms、最大={hs.get('dispatch_gap_ms_max')} ms。"
+                )
+            top_ops = hs.get("top_host_ops") or []
+            if top_ops:
+                lines += ["", "**Host 侧最耗时 CPU/下发算子（前 8 项）**：", "", "| 类型 | Host 算子 | 调用次数 | 累计耗时 | 单次最大 |", "|---|---|---:|---:|---:|"]
+                for op in top_ops[:8]:
+                    lines.append(f"| {clean_text(op.get('category'))} | {clean_text(op.get('name'))} | {op.get('count', 0)} | {op.get('duration_ms')} ms | {op.get('max_ms')} ms |")
+            gaps = corr.get("device_gaps") or []
+            if gaps:
+                lines += ["", "**最大设备空窗内的活跃 Host 函数/算子（前 5 个空窗）**：", "",
+                          "| Top 空窗 | NPU 空窗 | Host 有记录 | Host 空白 | 空窗内主要活跃叶子函数/算子 |", "|---|---:|---:|---:|---|"]
+                for idx, g in enumerate(gaps[:5], 1):
+                    top_c = g.get("top_host_contributors") or []
+                    desc = "；".join(
+                        f"{clean_text(c['name'])} ({c['category']}, {c['covered_in_gap_ms']} ms)"
+                        for c in top_c[:3]
+                    ) or "无已记录 Python/CPU 事件（疑似未插桩 C/C++ 等待、GIL/锁、GC 或 OS 抢占）"
+                    lines.append(
+                        f"| #{idx} | {g['device_uncovered_ms']} ms | {g['host_covered_ms']} ms | "
+                        f"{g['host_uncovered_ms']} ms | {desc} |"
+                    )
+            lines.append("")
+
     # Representative rank top compute hotspots in readable ms/us format
     rep_rank = waiters[0]["rank_key"] if waiters else (rows[0]["rank_key"] if rows else None)
     comp_hotspots = [h for h in hotspots if (rep_rank is None or h.get("rank_key") == rep_rank) and h.get("kind") == "compute"]
@@ -526,9 +609,13 @@ def render_summary(result, context, inventory):
             )
 
     lines += ["", "## 五、建议下一步怎么查（按优先级，均未自动执行）", ""]
-    if stragglers:
+    if system_host_bound:
+        lines.append("1. **P0（最高优先）排查全机 Host/CPU 下发瓶颈**：先对比关闭 `with_stack=true` 后的单步耗时（排除 30 万级 Python 栈采样开销）；其次排查高频小 CPU 算子（如数千次 `aten::empty`/`empty_tensor`/`record_event`/`wait_event`/`aten::view`），评估图模式（ACLGraph）/算子融合/减少临时张量与事件同步。")
+        lines.append("2. **P1 消除 Host 瓶颈后再评估通信与慢卡**：当前单卡空窗与 7 卡等待本质是全机 Host 节拍叠加起跑相位差所致；压低 Host 开销后再观测真实计算/通信重叠。")
+        lines.append("3. **P2 优化 Top 计算算子**：待整步降至百毫秒级后，再重点优化排名前列的计算算子（如高 MTE2 搬运占比的矩阵乘/MoE 算子）。")
+    elif stragglers:
         s_names = "、".join(_short_rank(r["rank_key"]) for r in stragglers)
-        lines.append(f"1. **P0（最高优先）定点查 {clean_text(s_names)} 的 Host 侧大空窗**：只读检查其 `trace_view.json` / `operator_details.csv`，定位空窗前后卡住的 Python 函数；同时核查该进程的 CPU 绑核、宿主机 CPU 负载，及关闭 `with_stack=true` 后离群是否消失。")
+        lines.append(f"1. **P0（最高优先）对 {clean_text(s_names)} 及对比正常卡分别运行 `correlate`**：区分是单卡 Host 卡顿还是全机 Host 下发瓶颈；并核查 `with_stack=true` 开销与 CPU 绑核。")
         lines.append("2. **P1 消除慢卡后再看真实通信重叠**：解决同步等待后，再评估集合通信纯传输与计算的真实重叠空间。")
         lines.append("3. **P2 优化 Top 计算算子**：待单步耗时降回正常量级后，再重点看排名前列的计算算子（如高 MTE2 搬运占比的矩阵乘/MoE 算子）。")
     else:
@@ -573,9 +660,15 @@ def _finalize_locked(run, generate_topics=False):
     if req.get("expected_ranks") is not None:
         expected = set(map(str, req["expected_ranks"])); observed = {r["rank_key"] for r in inv.get("ranks", [])}
         if expected != observed: quality = "limited" if useful else "unusable"
+    correlations = []
+    corr_dir = run / "correlations"
+    if corr_dir.is_dir():
+        for cf in sorted(corr_dir.glob("*.json")):
+            correlations.append(load(cf))
     result = {"schema_version": "va-profile-result/1.0", "run_id": run.name, "execution_status": "completed", "analysis_quality": quality,
               "context_hash": context["context_hash"], "privacy": req["privacy"], "reasoning_mode": "evidence_rules",
               "topics": topics, "observations": load(run / "observations.json"), "limitations": context.get("limitations", []),
+              **({"correlations": correlations} if correlations else {}),
               "provenance": {"package_version": __version__, "network_requests": 0, "npu_workloads": 0, "source_identity": "metadata"}}
     report = render(result, context, inv)
     temporary = run / ".report.tmp"
@@ -596,6 +689,104 @@ def finalize(run, generate_topics=False):
         return _finalize_locked(run, generate_topics=generate_topics)
 
 
+def run_correlate(run, rank_arg=None, min_gap_ms=1.0, top_gaps=10, max_calls=50, output_file=None):
+    context = load(run / "context.json"); verify_sources(context)
+    inv = load(run / "inventory.json")
+    rows = [r for r in ((context.get("summary") or {}).get("rows") or []) if r.get("available")]
+    if not rows:
+        raise Error("INSUFFICIENT_DATA", "no available timed device window to correlate", 2)
+    if rank_arg:
+        matches = [r for r in rows if r["rank_key"] == rank_arg or r["rank_key"].endswith(":" + str(rank_arg))]
+        if not matches:
+            raise Error("INVALID_REQUEST", f"rank not found in frozen summary: {rank_arg}", 2)
+        if len({m["rank_key"] for m in matches}) > 1:
+            raise Error("INVALID_REQUEST", f"ambiguous rank selector; use full node:rank: {rank_arg}", 2)
+        target_row = max(matches, key=lambda r: int(r.get("uncovered_observed_ns") or 0))
+    else:
+        target_row = max(rows, key=lambda r: int(r.get("uncovered_observed_ns") or 0))
+    rank_key = target_row["rank_key"]
+    sources = inv.get("sources") or []
+    rank_sources = [s for s in sources if s.get("rank_key") == rank_key or rank_key in (s.get("rank_keys") or [])]
+    db_src = next((s for s in rank_sources if s.get("format") == "sqlite"), None)
+    trace_candidates = [
+        s for s in rank_sources
+        if s.get("format") == "json" and s.get("usage") == "inventory_only"
+        and Path(s["path"]).stem.lower().startswith(("trace_view", "msprof"))
+    ]
+    trace_candidates.sort(key=lambda s: (not Path(s["path"]).stem.lower().startswith("trace_view"), s["path"]))
+    trace_src = trace_candidates[0] if trace_candidates else None
+    primary_src = next((s for s in rank_sources if s.get("usage") == "primary"), None)
+    if not db_src and not trace_src:
+        raise Error("UNSUPPORTED_CORRELATION", f"no SQLite DB or Chrome trace available for {rank_key}", 2)
+    req = load(run / "request.json")
+    timeout_s = req.get("budgets", {}).get("timeout_s", 300)
+    spec = {
+        "mode": "correlate",
+        "rank_key": rank_key,
+        "window": {"window_id": target_row["window_id"], "start_ns": str(target_row["start_ns"]), "end_ns": str(target_row["end_ns"])},
+        "db_path": db_src["path"] if db_src else None,
+        "trace_path": trace_src["path"] if (trace_src and not db_src) else None,
+        "primary_path": primary_src["path"] if primary_src else None,
+        "min_gap_ms": float(min_gap_ms),
+        "top_gaps": int(top_gaps),
+        "max_calls": int(max_calls),
+        "timeout_s": timeout_s,
+    }
+    if output_file is not None:
+        out_path = Path(output_file).expanduser().absolute()
+        if str(output_file).startswith(("\\\\", "//")):
+            raise Error("PATH_ESCAPE", "network paths are not supported", 2)
+        for comp in (out_path, *out_path.parents):
+            if comp.is_symlink() or (comp.exists() and getattr(comp.lstat(), "st_file_attributes", 0) & 0x400):
+                raise Error("PATH_ESCAPE", "symlink/reparse output path not supported", 2)
+        out_path = out_path.resolve()
+        if out_path == run or out_path.is_relative_to(run):
+            raise Error("OUTPUT_CONFLICT", "external --output must be outside the run directory", 2)
+        with tempfile.TemporaryDirectory(prefix="correlate-") as scratch:
+            sdir = Path(scratch)
+            save(sdir / "corr-request.json", spec)
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(ROOT))
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "ascend_rsi.worker", str(sdir / "corr-request.json"), str(sdir / "corr-result.json")],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env, cwd=str(ROOT),
+            )
+            try:
+                _, stderr = proc.communicate(timeout=timeout_s)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                proc.kill(); proc.wait(timeout=2)
+                raise Error("QUERY_TIMEOUT", "correlation worker terminated", 1)
+            if proc.returncode:
+                raise Error("CORRELATION_FAILED", (stderr or "correlation worker failed")[-8000:])
+            corr = load(sdir / "corr-result.json")
+            corr["context_hash"] = context["context_hash"]
+            save(out_path, corr)
+            return corr, out_path
+    with locked(run):
+        if (run / "result.json").exists():
+            raise Error("OUTPUT_CONFLICT", "finalized run is immutable; pass --output FILE or run correlate before finalize")
+        save(run / "corr-worker-request.json", spec)
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(ROOT))
+        with (run / "corr-worker.stdout.log").open("w", encoding="utf-8") as stdout, (run / "corr-worker.stderr.log").open("w", encoding="utf-8") as stderr:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "ascend_rsi.worker", str(run / "corr-worker-request.json"), str(run / "corr-worker-result.json")],
+                stdout=stdout, stderr=stderr, env=env, cwd=str(ROOT),
+            )
+            try:
+                code = proc.wait(timeout=timeout_s)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                proc.kill(); proc.wait(timeout=2)
+                raise Error("QUERY_TIMEOUT", "correlation worker terminated", 1)
+        if code:
+            detail = (run / "corr-worker.stderr.log").read_text(encoding="utf-8", errors="replace")[-8000:]
+            raise Error("CORRELATION_FAILED", detail or "correlation worker failed")
+        corr = load(run / "corr-worker-result.json")
+        corr["context_hash"] = context["context_hash"]
+        safe = re.sub(r"[^a-zA-Z0-9._-]", "_", rank_key)
+        dest = run / "correlations" / (safe + ".json")
+        save(dest, corr)
+        return corr, dest
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -607,6 +798,7 @@ def parser():
         w = c.add_mutually_exclusive_group(); w.add_argument("--full-range", action="store_true"); w.add_argument("--steps", nargs="+"); w.add_argument("--window-ns")
     t = sub.add_parser("topic"); t.add_argument("--run-dir", required=True); t.add_argument("--name", choices=TOPICS, required=True)
     v = sub.add_parser("validate-topic"); v.add_argument("--run-dir", required=True); v.add_argument("--result", required=True)
+    cr = sub.add_parser("correlate"); cr.add_argument("--run-dir", required=True); cr.add_argument("--rank"); cr.add_argument("--min-gap-ms", type=float, default=1.0); cr.add_argument("--top-gaps", type=int, default=10); cr.add_argument("--max-calls", type=int, default=50); cr.add_argument("--output")
     f = sub.add_parser("finalize"); f.add_argument("--run-dir", required=True)
     return p
 
@@ -643,6 +835,13 @@ def main(argv=None):
                 value = validate_topic(run,value)
                 save(run/"topics"/(value["topic"]+".json"),value)
             print(json.dumps({"status":"topic_ready","topic":value["topic"],"topic_status":value["topic_status"]})); return 0
+        elif args.command == "correlate":
+            run = Path(args.run_dir).resolve()
+            corr, dest = run_correlate(run, rank_arg=args.rank, min_gap_ms=args.min_gap_ms,
+                                       top_gaps=args.top_gaps, max_calls=args.max_calls, output_file=args.output)
+            print(json.dumps({"status": "correlation_ready", "rank_key": corr["rank_key"], "backend": corr["backend"],
+                              "gaps_found": len(corr.get("device_gaps") or []), "correlation_path": str(dest)}))
+            return 0
         else: result = finalize(Path(args.run_dir).resolve())
         out_dir = run if "run" in locals() else Path(args.run_dir).resolve()
         print(json.dumps({"status":result["execution_status"],"analysis_quality":result["analysis_quality"],

@@ -319,8 +319,7 @@ def _quote(identifier):
     return '"' + identifier.replace('"', '""') + '"'
 
 
-def _database(source, budget):
-    path = _check_path(source["path"])
+def _check_sqlite_readonly(path: Path) -> None:
     with path.open("rb") as handle:
         header = handle.read(100)
     if len(header) < 100 or header[:16] != b"SQLite format 3\x00":
@@ -329,6 +328,11 @@ def _database(source, budget):
         raise EngineError("unsafe_database", "WAL or unsupported SQLite read/write header mode")
     if any(os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")):
         raise EngineError("unsafe_database", "SQLite sidecar present; use a closed, checkpointed copy")
+
+
+def _database(source, budget):
+    path = _check_path(source["path"])
+    _check_sqlite_readonly(path)
     connection = None
     try:
         connection = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)

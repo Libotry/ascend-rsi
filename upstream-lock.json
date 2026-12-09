@@ -59,6 +59,37 @@
           ],
           "reuse": "function_extraction_with_MIT_notice",
           "local_derivative_path": "ascend_rsi/intervals.py"
+        },
+        {
+          "upstream_path": "mindie_profiler/correlate.py",
+          "url": "https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/mindie_profiler/correlate.py",
+          "sections": [
+            "connection_ids/containment Host-to-Device correlation",
+            "ACLGraph duplicate globalTaskId protection",
+            "device gap host_evidence attribution"
+          ],
+          "reuse": "adapted_design_and_invariants_with_MIT_notice",
+          "local_derivative_path": "ascend_rsi/correlate.py"
+        },
+        {
+          "upstream_path": "mindie_profiler/correlate_index.py",
+          "url": "https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/mindie_profiler/correlate_index.py",
+          "sections": [
+            "strict_stack",
+            "_IntervalLookup"
+          ],
+          "reuse": "adapted_design_and_invariants_with_MIT_notice",
+          "local_derivative_path": "ascend_rsi/correlate.py"
+        },
+        {
+          "upstream_path": "mindie_profiler/sources_trace_stream.py",
+          "url": "https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/mindie_profiler/sources_trace_stream.py",
+          "sections": [
+            "_JsonStream",
+            "iter_trace_events_legacy"
+          ],
+          "reuse": "adapted_stdlib_streaming_design_with_MIT_notice",
+          "local_derivative_path": "ascend_rsi/correlate.py"
         }
       ]
     },

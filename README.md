@@ -46,8 +46,9 @@ python shared/scripts/analyze.py inspect --input /path/to/profile_dir --output /
 # 3. 不经模型的确定性总览事实分析（需要独立的新输出目录与显式窗口确认）
 python shared/scripts/analyze.py analyze --request request.json --facts-only
 
-# 4. 分阶段总控/专题分析流程
+# 4. 分阶段总控/专题分析流程（可按需对异常卡及对比卡运行 correlate 下钻 Host 侧空窗）
 python shared/scripts/analyze.py prepare --request request.json
+python shared/scripts/analyze.py correlate --run-dir /path/to/run_dir --rank 1
 python shared/scripts/analyze.py topic --run-dir /path/to/run_dir --name overview
 python shared/scripts/analyze.py validate-topic --run-dir /path/to/run_dir --result topic_draft.json
 python shared/scripts/analyze.py finalize --run-dir /path/to/run_dir

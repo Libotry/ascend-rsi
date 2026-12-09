@@ -37,6 +37,40 @@ def main():
             check_write(args[0]); check_write(args[1])
 
     sys.addaudithook(audit)
+    if spec.get("mode") == "correlate":
+        from .correlate import correlate_sqlite, correlate_trace
+        from .engine import EngineError, collect
+        win = spec["window"]
+        rank_key = spec["rank_key"]
+        start_ns, end_ns = int(win["start_ns"]), int(win["end_ns"])
+        min_gap_ms = float(spec.get("min_gap_ms", 1.0))
+        top_gaps = int(spec.get("top_gaps", 10))
+        max_calls = int(spec.get("max_calls", 50))
+        timeout_s = float(spec.get("timeout_s", 120.0))
+        if spec.get("db_path"):
+            corr = correlate_sqlite(
+                Path(spec["db_path"]), rank_key=rank_key, window_id=str(win["window_id"]),
+                start_ns=start_ns, end_ns=end_ns, min_gap_ms=min_gap_ms,
+                top_gaps=top_gaps, max_calls=max_calls, timeout_s=timeout_s,
+            )
+        elif spec.get("trace_path"):
+            dev_intervals = []
+            if spec.get("primary_path"):
+                bundle = collect([spec["primary_path"]])
+                for ev in bundle.get("events", []):
+                    if ev.get("activity", "device") == "device" and ev.get("kind") != "logical_op":
+                        if ev["end_ns"] > start_ns and ev["start_ns"] < end_ns:
+                            dev_intervals.append((ev["start_ns"], ev["end_ns"]))
+            corr = correlate_trace(
+                Path(spec["trace_path"]), dev_intervals, rank_key=rank_key, window_id=str(win["window_id"]),
+                start_ns=start_ns, end_ns=end_ns, min_gap_ms=min_gap_ms,
+                top_gaps=top_gaps, max_calls=max_calls, timeout_s=timeout_s,
+            )
+        else:
+            raise EngineError("NO_CORRELATION_SOURCE", "No SQLite DB or trace_view.json available for this rank")
+        output_path.write_text(json.dumps(corr, ensure_ascii=False, default=str), encoding="utf-8")
+        return
+
     from .engine import collect, summarize
     budgets = spec.get("budgets", {})
     limits = {k: v for k, v in budgets.items() if k in {"max_files", "max_depth", "max_rows", "max_bytes", "max_entries", "max_field_bytes", "max_sql_steps"}}
