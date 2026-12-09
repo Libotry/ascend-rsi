@@ -27,4 +27,4 @@ P 从显式包根或当前 Skill 真实路径向上最多四层 manifest 解析�
 
 下发疑点最多请求一次[schedule](<../vllm-ascend-profile-schedule/SKILL.md>)，通信疑点最多请求一次[communication](<../vllm-ascend-profile-communication/SKILL.md>)；两者择一按证据最有区分力者，交[总控](<../vllm-ascend-profile/SKILL.md>)统一预算。新增窗口/输入新建派生 Run，不反向改上下文。
 
-草案须 validate-topic 通过再 finalize。返回三轴状态、热点/变体证据、竞争解释、限制、未执行验证前提。不能声称运行 NPU、确认收益或将 supported 假设称实验证实。
+草案须 validate-topic 通过再 finalize，在运行目录同级发布 `summary.md`（大白话核心解读）、`report.md` 和 `result.json`。返回三轴状态、热点/变体证据、竞争解释、限制、未执行验证前提。不能声称运行 NPU、确认收益或将 supported 假设称实验证实。

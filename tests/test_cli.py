@@ -128,7 +128,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads((self.out/'result.json').read_text())['analysis_quality'],'limited')
     def test_report_modified_is_not_idempotent_success(self):
         r=self.call('analyze','--request',self.req,'--facts-only'); self.assertEqual(r.returncode,0,r.stderr)
+        payload=json.loads(r.stdout)
+        self.assertTrue((self.out/'summary.md').exists())
+        self.assertEqual(payload['summary_path'],str(self.out/'summary.md'))
+        res=json.loads((self.out/'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(res['artifacts']['summary.md'],hashlib.sha256((self.out/'summary.md').read_bytes()).hexdigest())
         (self.out/'report.md').write_text('changed')
+        r=self.call('finalize','--run-dir',self.out); self.assertNotEqual(r.returncode,0)
+        self.assertIn('ARTIFACT_CHANGED',r.stderr)
+    def test_summary_modified_is_not_idempotent_success(self):
+        r=self.call('analyze','--request',self.req,'--facts-only'); self.assertEqual(r.returncode,0,r.stderr)
+        (self.out/'summary.md').write_text('tampered',encoding='utf-8')
         r=self.call('finalize','--run-dir',self.out); self.assertNotEqual(r.returncode,0)
         self.assertIn('ARTIFACT_CHANGED',r.stderr)
     def test_safe_report_strings_and_large_time(self):

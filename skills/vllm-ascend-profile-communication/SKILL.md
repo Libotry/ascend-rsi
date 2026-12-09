@@ -27,4 +27,4 @@ P 从显式根或当前 Skill 真实位置向上最多四层 manifest 解析并�
 
 入场迟延可最多一次向[compute](<../vllm-ascend-profile-compute/SKILL.md>)或[schedule](<../vllm-ascend-profile-schedule/SKILL.md>)二选一请求原范围补证，由[总控](<../vllm-ascend-profile/SKILL.md>)统一控制两跳总预算。缺源/新范围要派生 Run，不自动生成集群 DB、跑上游全部模式或执行 hccn_tool。
 
-输出覆盖、组/实例选择、等待门禁、允许的传输分析、反证和缺项。Facts/Findings 分开且数字有 Observation/源定位；草案 validate-topic 再 finalize，交付三轴状态。不把 success 变成充分分析，不声称已做硬件/NPU/收益验证。
+输出覆盖、组/实例选择、等待门禁、允许的传输分析、反证和缺项。Facts/Findings 分开且数字有 Observation/源定位；草案 validate-topic 再 finalize，在运行目录同级发布 `summary.md`（大白话核心解读）、`report.md` 和 `result.json`，交付三轴状态。不把 success 变成充分分析，不声称已做硬件/NPU/收益验证。

@@ -27,4 +27,4 @@ P 从显式包根或当前 Skill 真实路径向上最多四层 manifest 定位�
 
 小算子/转换依赖疑点可最多一次请求[compute](<../vllm-ascend-profile-compute/SKILL.md>)；通信等待可最多一次请求[communication](<../vllm-ascend-profile-communication/SKILL.md>)，二选一，交[总控](<../vllm-ascend-profile/SKILL.md>)管理总预算。同一 check/window/rank_scope 不重复，不跨范围循环自证。
 
-输出未覆盖事实、链路支持的下发饥饿假设或反证/不确定，列 Observation/源定位、覆盖、置信理由、缺项、未执行验证前提。所有草案先 validate-topic 后 finalize，交付三轴状态；不声称 NPU 实测、已确认 CPU 根因、优化成功或收益。
+输出未覆盖事实、链路支持的下发饥饿假设或反证/不确定，列 Observation/源定位、覆盖、置信理由、缺项、未执行验证前提。所有草案先 validate-topic 后 finalize，在运行目录同级发布 `summary.md`（大白话核心解读）、`report.md` 和 `result.json`，交付三轴状态；不声称 NPU 实测、已确认 CPU 根因、优化成功或收益。

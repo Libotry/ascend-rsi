@@ -6,7 +6,7 @@
 
 - **仅离线分析已有产物**：输入目录默认只读；不执行采集、SSH、NPU/设备访问、服务启停、依赖安装、代码修改或 benchmark，不声称已运行 NPU 或已证优化收益。
 - **隐私与出站控制**：默认 `strict_offline`；CLI `--facts-only` 路径不连接网络、不调用模型，但 CLI 离线不代表宿主云 LLM 全链路无出站。若需由云 LLM 消费脱敏摘要，须显式授权 `external_llm_authorized`（指定 `provider`、`authorization_ref`、`allowed_fields`）。
-- **确定性事实与推理分离**：所有数值来自共享解析与区间计量引擎生成的 `observations.json`，采用半开整数纳秒区间与 Type-7 完整调用分布；专题推理输出结构化 `Findings` 并经 `validate-topic` 门禁校验后方可随 `finalize` 进入最终报告。
+- **确定性事实与推理分离**：所有数值来自共享解析与区间计量引擎生成的 `observations.json`，采用半开整数纳秒区间与 Type-7 完整调用分布；专题推理输出结构化 `Findings` 并经 `validate-topic` 门禁校验后，由 `finalize` 在输出根目录同级原子发布 `summary.md`（大白话核心解读）、`report.md`（完整工程审计报告）与 `result.json`（结构化结果与提交校验）。
 - **Preview 实现范围**：本版本实现标准库离线解析（SQLite 只读无 WAL/侧车 + CSV 显式单位/聚合热点 + Chrome trace 盘点）、统一 CLI 协议与 6 个 Skill；不包含真实 NPU 实测基线、未实现 `--hash-sources` / `--format-version` 选项，也不提供已证实的 Host/PMU/跨机传输因果关联器（保持未验证假设）。
 
 ## 目录结构

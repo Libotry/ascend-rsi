@@ -13,7 +13,7 @@
 | `prepare --request FILE` | 冻结 context/plan/facts；缺窗口返回 NEEDS_WINDOW；不能自行 full-range |
 | `topic --run-dir RUN --name TOPIC` | TOPIC 为 overview/compute/communication/schedule，产生确定性事实/候选 |
 | `validate-topic --run-dir RUN --result FILE` | 所有 Skill 草案检查 schema/context/scope/引用/数值；被拒绝条目不进正式结果 |
-| `finalize --run-dir RUN` | 汇总已校验专题；原子发布结果与报告，不重算原数据 |
+| `finalize --run-dir RUN` | 汇总已校验专题；在运行根目录同级原子发布 `result.json`、`report.md` 与 `summary.md`（大白话解读），不重算原数据 |
 | `analyze --request FILE --facts-only` | 无模型离线组合入口，reasoning_mode=deterministic；不能把专家证明请求偷换成总览 |
 
 Request 最小含 input_roots、独立 output_root、goal；goal=validate/overview/compute/communication/schedule/comprehensive。区间分析必须有可解析的 window_selection；phase 默认 unknown。topics/预算由 prepare 固定。独立专题先验证已有 Run；没有就复用 prepare，不另造解析流程。
@@ -45,6 +45,9 @@ completed 必须是全部必需检查有结果或**有正向证据**不适用；
 
 每专题最多一次跨专题请求，总控最多两次跳转；`(topic,check,window,rank_scope)` 不重复。补证只读已登记源和原范围；新增源/窗口建派生 Run。不能 A 引 B、B 引 A 自证。
 
-报告顺序：结论与三轴质量 → 范围/窗口/phase → 覆盖与限制 → 总览/热点 → 已执行专题 → 交叉解释/反证 → 优先级建议/验证前提 → 证据索引。展示 Top-N+关键证据，不灌入原始大表/Trace。所有数值卡片带 Observation ID，缺失写未知；Markdown 对算子名等非可信字符串转义，不加载远程图片/链接。
+报告交付为运行根目录下的三个同级产物，均由 `finalize` 原子发布并在 `result.json` 的 `artifacts` 中记录 SHA-256：
+- `summary.md`：**大白话核心解读报告**（面向人直接阅读：一句话结论、毫秒级各卡对比表、已排除原因、Top 算子与优先级排查建议，不灌入原始 `O-xxx` 大表或 JSON）。
+- `report.md`：**完整工程审计报告**（按顺序：结论与三轴质量 → 范围/窗口/phase → 覆盖与限制 → 总览/热点 → 已执行专题 → 交叉解释/反证 → 优先级建议/验证前提 → 证据索引；数值带 Observation ID，缺失写未知；Markdown 对算子名等非可信字符串转义，不加载远程图片/链接）。
+- `result.json`：**结构化结果与提交标记**（机器可消费的完整三轴状态、Observation 与校验哈希）。
 
-命令非零须读结构化错误；0 仍检查质量，1 是执行/安全/依赖错误，2 为无效参数或分析不支持/不可用，3 为需要用户窗口，130 为中断。不要用残留报告宣告成功。finalize 的 `result.json` 是提交标记；检查点、临时报告、未校验草案不代表完成。
+命令非零须读结构化错误；0 仍检查质量，1 是执行/安全/依赖错误，2 为无效参数或分析不支持/不可用，3 为需要用户窗口，130 为中断。不要用残留报告宣告成功。finalize 的 `result.json` 是提交标记；检查点、临时报告、未校验草案不代表完成；篡改 `report.md` 或 `summary.md` 后再次 `finalize` 返回 `ARTIFACT_CHANGED`。

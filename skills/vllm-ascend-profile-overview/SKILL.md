@@ -29,4 +29,4 @@ description: 汇总既有 vLLM-Ascend profiling 的冻结窗口、设备活动�
 - 全流未覆盖段/下发线索 → [schedule](<../vllm-ascend-profile-schedule/SKILL.md>)，其他流覆盖即反证，Free 高不是 CPU 根因。
 - 请求全面分析的调度由[总控](<../vllm-ascend-profile/SKILL.md>)负责；仅总览请求不擅自执行所有专题。
 
-可用事实与解释分开，候选不是根因。草案用 validate-topic 校验后 finalize，交付三轴状态/覆盖/证据与未执行建议，不以 success/报告存在宣告质量充分，不声称 NPU 实测或优化收益。
+可用事实与解释分开，候选不是根因。草案用 validate-topic 校验后 finalize，在运行目录同级发布 `summary.md`（大白话核心解读）、`report.md`（完整审计报告）和 `result.json`，交付三轴状态/覆盖/证据与未执行建议，不以 success/报告存在宣告质量充分，不声称 NPU 实测或优化收益。

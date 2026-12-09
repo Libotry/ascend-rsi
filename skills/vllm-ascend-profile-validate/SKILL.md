@@ -25,7 +25,7 @@ description: 只读校验既有 vLLM-Ascend profiling 数据的格式、字段�
 
 返回格式/源身份、字段能力、Rank/角色/时钟覆盖、候选窗口、可做/不可做 checks 与原因；校验成功不是所有专题完成，空表不是零耗时。
 
-- 用户只要校验：返回三轴回执后停止。
+- 用户只要校验：在运行目录同级发布 `summary.md`、`report.md`、`result.json` 并返回三轴回执后停止。
 - 全面分析：显式转[总控](<../vllm-ascend-profile/SKILL.md>)或[overview](<../vllm-ascend-profile-overview/SKILL.md>)。
 - 用户指定专题：只转[compute](<../vllm-ascend-profile-compute/SKILL.md>)、[communication](<../vllm-ascend-profile-communication/SKILL.md>)或[schedule](<../vllm-ascend-profile-schedule/SKILL.md>)所需检查，不强制跑全套。
 

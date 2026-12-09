@@ -335,14 +335,225 @@ def render(result, context, inventory):
     return '\n'.join(lines)+'\n'
 
 
+def _fmt_ms(ns_val):
+    if ns_val is None:
+        return "未知"
+    return f"{int(ns_val) / 1e6:.2f} ms"
+
+
+def _fmt_pct(part, whole):
+    if part is None or whole is None or int(whole) <= 0:
+        return "—"
+    return f"{int(part) * 100.0 / int(whole):.1f}%"
+
+
+def _short_rank(rank_key):
+    if ":" in str(rank_key):
+        node, rid = str(rank_key).rsplit(":", 1)
+        return f"Rank {rid}" if rid != "unknown" else str(rank_key)
+    return str(rank_key)
+
+
+def render_summary(result, context, inventory):
+    """Render a plain-language Chinese summary sibling to report.md and result.json."""
+    summary = context.get("summary") or {}
+    rows = [r for r in (summary.get("rows") or []) if r.get("available")]
+    hotspots = summary.get("hotspots") or []
+    anc = inventory.get("ancillary") or {}
+    quality = result.get("analysis_quality", "unknown")
+    quality_cn = {"sufficient": "充分可用", "limited": "可用（存在边界限制）", "unusable": "数据不足/不可用"}.get(quality, quality)
+
+    lines = ["# Profiling 大白话解读报告", "", "## 一、一句话先看结论", ""]
+    stragglers = []
+    waiters = []
+    if not rows:
+        agg = [r for r in (inventory.get("aggregate_rows") or []) if r.get("duration_ns") is not None or r.get("count") is not None]
+        if result.get("topics") and all(t.get("topic_status") == "not_requested" for t in result["topics"].values()):
+            lines.append(f"- 本次仅做了**离线产物盘点校验**，共发现 {len(inventory.get('sources', []))} 个文件、{len(inventory.get('ranks', []))} 个 Rank，未执行窗口耗时分析。")
+        elif agg:
+            lines.append(f"- 当前数据仅有**汇总热点表**（共 {len(agg)} 条），缺少逐事件起止时间线，无法计算整步耗时、通信重叠和设备空窗，仅能查看算子工作量排名。")
+        else:
+            lines.append("- 当前输入中未解析出可用的带明确时间单位的设备事件或有效数值统计，无法形成性能诊断结论。")
+    else:
+        spans = [int(r["observed_span_ns"]) for r in rows if r.get("observed_span_ns") is not None]
+        computes = [int(r["compute_union_ns"]) for r in rows if r.get("compute_union_ns") is not None]
+        uncovered_list = [int(r["uncovered_observed_ns"]) for r in rows if r.get("uncovered_observed_ns") is not None]
+        med_uncovered = sorted(uncovered_list)[len(uncovered_list) // 2] if uncovered_list else 0
+        if len(rows) >= 2:
+            for r in rows:
+                sp = int(r.get("observed_span_ns") or 0)
+                unc = int(r.get("uncovered_observed_ns") or 0)
+                exp = int(r.get("exposed_comm_ns") or 0)
+                if sp > 0 and unc / sp >= 0.40 and unc > max(med_uncovered * 3, 50_000_000):
+                    stragglers.append(r)
+                elif sp > 0 and exp / sp >= 0.40:
+                    waiters.append(r)
+        if stragglers and waiters:
+            s_names = "、".join(_short_rank(r["rank_key"]) for r in stragglers)
+            s_max_unc = max(int(r["uncovered_observed_ns"]) for r in stragglers)
+            s_max_sp = max(int(r["observed_span_ns"]) for r in stragglers)
+            w_min_exp = min(int(r["exposed_comm_ns"]) for r in waiters)
+            w_max_exp = max(int(r["exposed_comm_ns"]) for r in waiters)
+            c_min, c_max = (min(computes), max(computes)) if computes else (0, 0)
+            lines.append(
+                f"- **最核心瓶颈（疑似慢卡拖累整机）**：本次共 {len(rows)} 张卡，整步耗时约 **{_fmt_ms(max(spans))}**，"
+                f"但每张卡纯计算其实只花了 **{_fmt_ms(c_min)} ~ {_fmt_ms(c_max)}**。"
+            )
+            lines.append(
+                f"- **异常卡 {clean_text(s_names)}** 的 NPU 出现高达 **{_fmt_ms(s_max_unc)}**（占整步 **{_fmt_pct(s_max_unc, s_max_sp)}**）的全流空窗（NPU 几乎发呆），"
+                f"导致其余 {len(waiters)} 张卡在集合通信里被迫暴露等待 **{_fmt_ms(w_min_exp)} ~ {_fmt_ms(w_max_exp)}**。"
+            )
+            lines.append(
+                "- **通俗理解**：就像多人约定开会——准时到的卡在会议室干等了近 2 秒，最晚到的卡进门后大家很快开完散会；"
+                "所以通信耗时最短的那张卡并不是“快卡”，反而是**最晚进入通信的疑似慢卡**。"
+            )
+        else:
+            r0 = rows[0]
+            sp = int(r0.get("observed_span_ns") or 0)
+            comp = int(r0.get("compute_union_ns") or 0)
+            exp = r0.get("exposed_comm_ns")
+            unc = int(r0.get("uncovered_observed_ns") or 0)
+            if exp is not None and sp > 0 and int(exp) > comp and int(exp) / sp >= 0.35:
+                lines.append(
+                    f"- **主要耗时在通信暴露**：共 {len(rows)} 张卡，代表卡（{clean_text(_short_rank(r0['rank_key']))}）整步 **{_fmt_ms(sp)}**，"
+                    f"其中暴露通信 **{_fmt_ms(exp)}**（{_fmt_pct(exp, sp)}），纯计算 **{_fmt_ms(comp)}**（{_fmt_pct(comp, sp)}）。"
+                )
+            elif sp > 0 and unc / sp >= 0.25:
+                lines.append(
+                    f"- **主要耗时在设备空窗**：共 {len(rows)} 张卡，代表卡（{clean_text(_short_rank(r0['rank_key']))}）整步 **{_fmt_ms(sp)}**，"
+                    f"全流未覆盖空窗 **{_fmt_ms(unc)}**（{_fmt_pct(unc, sp)}），纯计算 **{_fmt_ms(comp)}**（{_fmt_pct(comp, sp)}）。"
+                )
+            else:
+                lines.append(
+                    f"- **整体以计算为主**：共 {len(rows)} 张卡，代表卡（{clean_text(_short_rank(r0['rank_key']))}）整步 **{_fmt_ms(sp)}**，"
+                    f"纯计算 **{_fmt_ms(comp)}**（{_fmt_pct(comp, sp)}），全流空窗 **{_fmt_ms(unc)}**（{_fmt_pct(unc, sp)}）。"
+                )
+
+    lines.append(f"- **可信度与边界**：分析质量为 **{quality_cn}**；仅基于已有本地导出产物只读计算，未连接 NPU 或验证优化收益，根因归类在缺少逐事件 Host 链/跨卡公共时钟时均保持“待核实假设”。")
+
+    if rows:
+        lines += ["", "## 二、各卡耗时一眼看懂", "", "| 卡 (Rank) | 窗口 | 整步跨度 | NPU 计算 | 集合通信 | 暴露通信 | 全流空窗 (占比) | 直观判断 |", "|---|---|---:|---:|---:|---:|---:|---|"]
+        straggler_keys = {r["rank_key"] for r in stragglers}
+        waiter_keys = {r["rank_key"] for r in waiters}
+        for r in rows:
+            rk = r["rank_key"]
+            sp = r.get("observed_span_ns")
+            unc = r.get("uncovered_observed_ns")
+            if rk in straggler_keys:
+                tag = "异常大空窗（疑似拖慢整机）"
+            elif rk in waiter_keys:
+                tag = "主要在集合通信里等其他卡"
+            elif sp and unc and int(unc) / max(int(sp), 1) >= 0.05:
+                tag = "存在明显设备空隙"
+            else:
+                tag = "相对正常"
+            lines.append(
+                f"| {clean_text(_short_rank(rk))} | {clean_text(r.get('window_id'))} | {_fmt_ms(sp)} | "
+                f"{_fmt_ms(r.get('compute_union_ns'))} | {_fmt_ms(r.get('comm_union_ns'))} | "
+                f"{_fmt_ms(r.get('exposed_comm_ns'))} | {_fmt_ms(unc)} ({_fmt_pct(unc, sp)}) | {tag} |"
+            )
+
+    lines += ["", "## 三、为什么慢？排除了哪些常见原因？", ""]
+    if rows:
+        computes = [int(r["compute_union_ns"]) for r in rows if r.get("compute_union_ns") is not None]
+        if len(rows) >= 2 and computes:
+            diff_pct = (max(computes) - min(computes)) * 100.0 / max(max(computes), 1)
+            if diff_pct < 10.0:
+                lines.append(f"- **已基本排除“某张卡 NPU 计算慢”**：全部 {len(rows)} 张卡纯计算耗时非常一致（{_fmt_ms(min(computes))} ~ {_fmt_ms(max(computes))}，差异 {diff_pct:.1f}%）。")
+            else:
+                lines.append(f"- **各卡计算耗时存在差异**：纯计算范围 {_fmt_ms(min(computes))} ~ {_fmt_ms(max(computes))}（差异 {diff_pct:.1f}%），需排查各卡工作负载或算子分布是否均衡。")
+        mats = anc.get("communication_matrix") or []
+        if mats:
+            hccs_bws, hccs_sizes, hccs_times = [], [], []
+            for m in mats:
+                for tr in m.get("transports") or []:
+                    if tr.get("transport") == "HCCS":
+                        if tr.get("weighted_bw_gbs") is not None: hccs_bws.append(float(tr["weighted_bw_gbs"]))
+                        hccs_sizes.append(float(tr.get("total_size_mb") or 0.0))
+                        hccs_times.append(float(tr.get("total_time_ms") or 0.0))
+            if hccs_bws:
+                lines.append(
+                    f"- **互联传输带宽参考（HCCS）**：各卡 HCCS 传输总量约 {min(hccs_sizes):.1f} ~ {max(hccs_sizes):.1f} MB，"
+                    f"加权带宽 **{min(hccs_bws):.2f} ~ {max(hccs_bws):.2f} GB/s**，实际纯搬运仅约 {min(hccs_times):.1f} ~ {max(hccs_times):.1f} ms。"
+                    + ("各卡链路表现一致，不支持“慢链路/硬件故障”主因。" if (max(hccs_bws) - min(hccs_bws)) / max(max(hccs_bws), 0.1) < 0.25 else "不同卡链路带宽波动较大，需进一步按包长核对。")
+                )
+        apis = anc.get("api_statistic") or []
+        if apis and stragglers and waiters:
+            api_totals = {a["rank_key"]: sum(float(row.get("Time(us)") or 0.0) for row in a.get("rows") or []) / 1000.0 for a in apis}
+            sk = stragglers[0]["rank_key"]; wk = waiters[0]["rank_key"]
+            if sk in api_totals and wk in api_totals:
+                s_api, w_api = api_totals[sk], api_totals[wk]
+                if s_api <= w_api * 1.15:
+                    lines.append(
+                        f"- **已基本排除“CANN/ACL 下发接口本身变慢”**：{clean_text(_short_rank(sk))} 的 API 总耗时为 **{s_api:.2f} ms**，"
+                        f"不高于 {clean_text(_short_rank(wk))} 的 **{w_api:.2f} ms**；"
+                        "因此大空窗大概率发生在 **CANN API 之外的 Host/CPU 侧**（如 Python 逻辑、GC/锁、CPU 绑核抢占或栈采集开销放大）。"
+                    )
+                else:
+                    lines.append(
+                        f"- **下发 API 耗时明显偏高**：{clean_text(_short_rank(sk))} 的 API 总耗时（{s_api:.2f} ms）明显高于 {clean_text(_short_rank(wk))}（{w_api:.2f} ms），需排查具体高耗时 API 调用。"
+                    )
+        if not mats and not apis:
+            lines.append("- 当前产物缺少通信矩阵或 Host API 统计，仅基于设备时间线区间完成基础归因，需补看对应离线统计确认根因。")
+    else:
+        lines.append("- 当前无可用设备时间线区间，暂不展开根因排除。")
+
+    # Representative rank top compute hotspots in readable ms/us format
+    rep_rank = waiters[0]["rank_key"] if waiters else (rows[0]["rank_key"] if rows else None)
+    comp_hotspots = [h for h in hotspots if (rep_rank is None or h.get("rank_key") == rep_rank) and h.get("kind") == "compute"]
+    if not comp_hotspots:
+        comp_hotspots = [h for h in hotspots if (rep_rank is None or h.get("rank_key") == rep_rank)]
+    if comp_hotspots:
+        lines += ["", f"## 四、主要计算算子排行（以 {clean_text(_short_rank(rep_rank)) if rep_rank else '当前样本'} 为例）", "",
+                  "| 算子名称 | 引擎 | 次数 | 累计耗时 | 单次中位 (P50) | PMU 关键线索 |", "|---|---|---:|---:|---:|---|"]
+        for h in comp_hotspots[:8]:
+            dist = h.get("distribution") or {}
+            p50 = f"{float(dist['p50_ns']) / 1e3:.1f} us" if dist.get("p50_ns") is not None else "—"
+            pmu = h.get("pmu_avg") or {}
+            core = pmu.get("core", "—")
+            clues = []
+            if pmu.get("aic_mte2_ratio") is not None and float(pmu["aic_mte2_ratio"]) > 0:
+                clues.append(f"MTE2搬运={float(pmu['aic_mte2_ratio'])*100:.0f}%")
+            if pmu.get("aic_mac_ratio") is not None and float(pmu["aic_mac_ratio"]) > 0:
+                clues.append(f"MAC计算={float(pmu['aic_mac_ratio'])*100:.0f}%")
+            if pmu.get("cube_utilization") is not None and float(pmu["cube_utilization"]) > 0:
+                clues.append(f"Cube利用={float(pmu['cube_utilization']):.1f}%")
+            if not clues and pmu.get("aiv_vec_ratio") is not None and float(pmu["aiv_vec_ratio"]) > 0:
+                clues.append(f"Vector={float(pmu['aiv_vec_ratio'])*100:.0f}%")
+            lines.append(
+                f"| {clean_text(h.get('name'))} | {clean_text(core)} | {h.get('count', 0)} | "
+                f"{_fmt_ms(h.get('duration_ns'))} | {p50} | {clean_text('，'.join(clues) if clues else '无PMU')} |"
+            )
+
+    lines += ["", "## 五、建议下一步怎么查（按优先级，均未自动执行）", ""]
+    if stragglers:
+        s_names = "、".join(_short_rank(r["rank_key"]) for r in stragglers)
+        lines.append(f"1. **P0（最高优先）定点查 {clean_text(s_names)} 的 Host 侧大空窗**：只读检查其 `trace_view.json` / `operator_details.csv`，定位空窗前后卡住的 Python 函数；同时核查该进程的 CPU 绑核、宿主机 CPU 负载，及关闭 `with_stack=true` 后离群是否消失。")
+        lines.append("2. **P1 消除慢卡后再看真实通信重叠**：解决同步等待后，再评估集合通信纯传输与计算的真实重叠空间。")
+        lines.append("3. **P2 优化 Top 计算算子**：待单步耗时降回正常量级后，再重点看排名前列的计算算子（如高 MTE2 搬运占比的矩阵乘/MoE 算子）。")
+    else:
+        lines.append("1. **P0 核查最大耗时项**：优先围绕上表占比最高的环节（暴露通信、设备空窗或 Top 算子）结合已有离线产物进一步下钻。")
+        lines.append("2. **P1 补齐缺失证据**：如需确认 CPU 调度、跨机时钟先后或算力/访存瓶颈，需由用户在包外提供对应的 Host 栈、公共时钟或芯片峰值依据。")
+
+    lines += [
+        "", "## 六、同目录其他文件说明", "",
+        "- `summary.md`（本文件）：面向阅读的大白话核心结论与毫秒对照表。",
+        "- `report.md`：完整工程审计报告（包含全部 `O-xxx` Observation ID、原始指标定义与限制清单）。",
+        "- `result.json`：机器可读的完整结构化结果与校验哈希。",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def _finalize_locked(run, generate_topics=False):
     context = load(run / "context.json"); verify_sources(context)
     if (run / "result.json").exists():
         result = load(run / "result.json")
         if result.get("context_hash") != context["context_hash"]:
             raise Error("CONTEXT_MISMATCH", "committed result context hash differs")
-        if hashlib.sha256((run / "report.md").read_bytes()).hexdigest() != result["artifacts"]["report.md"]:
-            raise Error("ARTIFACT_CHANGED", "committed report hash changed")
+        for fname, expected_hash in result.get("artifacts", {}).items():
+            fpath = run / fname
+            if not fpath.exists() or hashlib.sha256(fpath.read_bytes()).hexdigest() != expected_hash:
+                raise Error("ARTIFACT_CHANGED", f"committed artifact hash changed: {fname}")
         return result
     req = load(run / "request.json")
     if generate_topics:
@@ -369,7 +580,13 @@ def _finalize_locked(run, generate_topics=False):
     report = render(result, context, inv)
     temporary = run / ".report.tmp"
     temporary.write_text(report, encoding="utf-8"); os.replace(temporary, run / "report.md")
-    result["artifacts"] = {"report.md": hashlib.sha256((run / "report.md").read_bytes()).hexdigest()}
+    plain_summary = render_summary(result, context, inv)
+    summary_tmp = run / ".summary.tmp"
+    summary_tmp.write_text(plain_summary, encoding="utf-8"); os.replace(summary_tmp, run / "summary.md")
+    result["artifacts"] = {
+        "report.md": hashlib.sha256((run / "report.md").read_bytes()).hexdigest(),
+        "summary.md": hashlib.sha256((run / "summary.md").read_bytes()).hexdigest(),
+    }
     save(run / "result.json", result)  # The only terminal commit marker; written last.
     return result
 
@@ -427,7 +644,9 @@ def main(argv=None):
                 save(run/"topics"/(value["topic"]+".json"),value)
             print(json.dumps({"status":"topic_ready","topic":value["topic"],"topic_status":value["topic_status"]})); return 0
         else: result = finalize(Path(args.run_dir).resolve())
-        print(json.dumps({"status":result["execution_status"],"analysis_quality":result["analysis_quality"],"result_path":str(run/"result.json") if 'run' in locals() else str(Path(args.run_dir)/"result.json")}))
+        out_dir = run if "run" in locals() else Path(args.run_dir).resolve()
+        print(json.dumps({"status":result["execution_status"],"analysis_quality":result["analysis_quality"],
+                          "result_path":str(out_dir/"result.json"),"report_path":str(out_dir/"report.md"),"summary_path":str(out_dir/"summary.md")}))
         return 2 if result["analysis_quality"] == "unusable" else 0
     except KeyboardInterrupt:
         print(json.dumps({"status":"interrupted","code":"INTERRUPTED"}),file=sys.stderr); return 130
