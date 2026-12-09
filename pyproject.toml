@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ascend-rsi"
+version = "0.1.0"
+description = "Evidence-first offline vLLM-Ascend profiling skill bundle"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "Apache-2.0 (original code); third-party components retain their licenses"}
+dependencies = []
+
+[project.scripts]
+ascend-rsi = "ascend_rsi.cli:main"
+
+[tool.setuptools]
+packages = ["ascend_rsi"]

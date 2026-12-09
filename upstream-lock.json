@@ -1,0 +1,226 @@
+{
+  "schema_version": "ascend-rsi-upstream-lock/1.0",
+  "runtime_network_dependency": false,
+  "snapshot_policy": "Only selected original text and license snapshots; third_party Skill files are inert provenance, never registered or executed",
+  "notice_file": "THIRD_PARTY_NOTICES.md",
+  "mapping_file": "shared/references/upstream-provenance.md",
+  "sources": [
+    {
+      "id": "profiler",
+      "repository": "https://github.com/mindie-agent/profiler",
+      "revision": "be418c78f8101b708757276c4ac161e849c668cb",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 vllm-ascend-workspace",
+      "reuse": "adapted_text_and_extracted_interval_functions",
+      "targets": [
+        "shared/references/metrics-contract.md",
+        "skills/vllm-ascend-profile-overview/SKILL.md"
+      ],
+      "sections": [
+        "README: 为什么需要 profiler (items 1-5, interval union, variants)",
+        "README: 核心能力与子命令一览 (analyze/correlate)",
+        "README: 为什么 mindie-profiler 的数据不会骗人"
+      ],
+      "modifications": [
+        "Offline exported-input scope only; unified context/Observation metric IDs",
+        "Distinguish observed coverage from hardware busy; guard fused and duplicate TaskId",
+        "Extract merge_intervals/union_length/subtract_length only; remove docstrings; retain full MIT notice",
+        "Type7/distribution are original implementation, not upstream percentile"
+      ],
+      "license_file": "third_party/profiler/LICENSE",
+      "assets": [
+        {
+          "upstream_path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/mindie-agent/profiler/be418c78f8101b708757276c4ac161e849c668cb/LICENSE",
+          "local_path": "third_party/profiler/LICENSE",
+          "sha256": "99128763dbc145550ffb9ac8d2f9dd68cbe784173a63daa3bc143f75df5ab693",
+          "size_bytes": 1078,
+          "snapshot": "complete_unmodified_bytes"
+        },
+        {
+          "upstream_path": "README.md",
+          "url": "https://raw.githubusercontent.com/mindie-agent/profiler/be418c78f8101b708757276c4ac161e849c668cb/README.md",
+          "local_path": "third_party/profiler/README.md",
+          "sha256": "f397f85caeab9f8ff260d24f31e04ce6a57910c9aabe37dae051249979a4af66",
+          "size_bytes": 52581,
+          "snapshot": "complete_unmodified_bytes"
+        }
+      ],
+      "additional_source_files": [
+        {
+          "upstream_path": "mindie_profiler/accounting.py",
+          "git_blob_sha": "94955a0e34c1bc8402a98ee790b298086ec7a7de",
+          "url": "https://github.com/mindie-agent/profiler/blob/be418c78f8101b708757276c4ac161e849c668cb/mindie_profiler/accounting.py",
+          "size_bytes": 13542,
+          "sections": [
+            "merge_intervals",
+            "union_length",
+            "subtract_length"
+          ],
+          "reuse": "function_extraction_with_MIT_notice",
+          "local_derivative_path": "ascend_rsi/intervals.py"
+        }
+      ]
+    },
+    {
+      "id": "msagent",
+      "repository": "https://gitcode.com/Ascend/msagent",
+      "revision": "5414d8b136eca5faeac2f3061ef55dbaf7598386",
+      "license": "MulanPSL-2.0",
+      "copyright": "Copyright (c) 2026 Huawei Technologies Co., Ltd.",
+      "reuse": "adapted_topic_procedures",
+      "targets": [
+        "shared/references/compute-playbook.md",
+        "shared/references/communication-playbook.md",
+        "shared/references/schedule-playbook.md",
+        "shared/references/diagnosis-rules.md"
+      ],
+      "sections": [
+        "computation: Input Priority; Steps 1-4; Step5 advisor reading; Step7; Degraded Modes",
+        "communication: Goal; Collection Level Rules; Concepts; Workflow 5-11; Wait Diagnosis; Output Contract",
+        "schedule: Core Workflow; Evidence Standard; Split Free Time; Interpret Dispatch Geometry; Check Abnormally Slow APIs; Root Cause Buckets; Output Shape",
+        "fast-slow-rank: sections 2, 3.1, 3.3-4"
+      ],
+      "modifications": [
+        "Replace MCP/ad-hoc SQL with common deterministic CLI",
+        "Remove forced all-mode execution, automatic advisor, hardware probes and optimization actions",
+        "Add role/workload/Step/clock comparability; replace single-metric root cause declarations with bounded hypotheses"
+      ],
+      "license_file": "third_party/msagent/LICENSE",
+      "assets": [
+        {
+          "upstream_path": "LICENSE",
+          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/LICENSE",
+          "local_path": "third_party/msagent/LICENSE",
+          "sha256": "8d3885e3ce5c7867b85860cde895c21d64ca568587c0e42422c38e8a87b03a97",
+          "size_bytes": 9171,
+          "snapshot": "complete_unmodified_bytes"
+        },
+        {
+          "upstream_path": "skills/profiler/ascend-computation-analysis/SKILL.md",
+          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-computation-analysis/SKILL.md",
+          "local_path": "third_party/msagent/skills/profiler/ascend-computation-analysis/SKILL.md",
+          "sha256": "2df6a32c4dbea45130740ec933bdf07bf28f506480d3e006a85431e38335be88",
+          "size_bytes": 11425,
+          "snapshot": "complete_unmodified_bytes"
+        },
+        {
+          "upstream_path": "skills/profiler/ascend-communication-analysis/SKILL.md",
+          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-communication-analysis/SKILL.md",
+          "local_path": "third_party/msagent/skills/profiler/ascend-communication-analysis/SKILL.md",
+          "sha256": "64cced92a2a1b9f7777a80e2cd19b2eb84800c841fc51cd12167d3193bd8497e",
+          "size_bytes": 29449,
+          "snapshot": "complete_unmodified_bytes"
+        },
+        {
+          "upstream_path": "skills/profiler/ascend-schedule-analysis/SKILL.md",
+          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-schedule-analysis/SKILL.md",
+          "local_path": "third_party/msagent/skills/profiler/ascend-schedule-analysis/SKILL.md",
+          "sha256": "0371b25bf1bf1ef34f79980ab2e32e8dd55c864d9b52c06ca74da7969f63553d",
+          "size_bytes": 14610,
+          "snapshot": "complete_unmodified_bytes"
+        },
+        {
+          "upstream_path": "skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md",
+          "url": "https://raw.gitcode.com/Ascend/msagent/raw/5414d8b136eca5faeac2f3061ef55dbaf7598386/skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md",
+          "local_path": "third_party/msagent/skills/profiler/ascend-cluster-fast-slow-rank-detector/SKILL.md",
+          "sha256": "3977d701f9acc7f568d37e17220688885bc443c9cda0cfb2d5865196e4533eb5",
+          "size_bytes": 8204,
+          "snapshot": "complete_unmodified_bytes"
+        }
+      ]
+    },
+    {
+      "id": "MindSpeed-Agent",
+      "repository": "https://gitcode.com/Ascend/MindSpeed-Agent",
+      "revision": "6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f",
+      "license": "Apache-2.0",
+      "author_metadata": "Liccol",
+      "reuse": "adapted_routing_and_delivery_procedure",
+      "targets": [
+        "shared/references/result-contract.md",
+        "skills/vllm-ascend-profile/SKILL.md"
+      ],
+      "sections": [
+        "步骤一: 选择分析能力",
+        "步骤三: 解读结果 and 输出报告结构",
+        "步骤四: 报告内容",
+        "集群分析常见故障"
+      ],
+      "modifications": [
+        "Separate execution success from artifact quality and three-axis status (local extension)",
+        "Remove hooks, SSH/container requirement, install rules and collection-run coupling",
+        "Do not copy any collection scripts or promised performance gains"
+      ],
+      "notice_probe": {
+        "url": "https://raw.gitcode.com/Ascend/MindSpeed-Agent/raw/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/NOTICE",
+        "http_status": 404,
+        "meaning": "No NOTICE at this fixed path; not a repository-wide legal assurance"
+      },
+      "license_file": "third_party/MindSpeed-Agent/LICENSE",
+      "assets": [
+        {
+          "upstream_path": "LICENSE",
+          "url": "https://raw.gitcode.com/Ascend/MindSpeed-Agent/raw/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/LICENSE",
+          "local_path": "third_party/MindSpeed-Agent/LICENSE",
+          "sha256": "0583b54db56f5cc7349ae39e42e87c4fb23612ad615b7db45ebbe34d8101a1dc",
+          "size_bytes": 11360,
+          "snapshot": "complete_unmodified_bytes"
+        },
+        {
+          "upstream_path": "skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md",
+          "url": "https://raw.gitcode.com/Ascend/MindSpeed-Agent/raw/6a111dc4a98fef2b7b54e6b1bbab6abc664cb88f/skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md",
+          "local_path": "third_party/MindSpeed-Agent/skills/model-optimization/common/ascend-msprof-analyze-cli/SKILL.md",
+          "sha256": "91ac3acbd38745e157c2d37eb85905d3f31a51a13f72ac605cae4daab43241f1",
+          "size_bytes": 15061,
+          "snapshot": "complete_unmodified_bytes"
+        }
+      ]
+    },
+    {
+      "id": "mindie-agent-codex",
+      "repository": "https://github.com/mindie-agent/mindie-agent-codex",
+      "revision": "1b6c727f79a7abffc409f40ef61c6cbf68fb1267",
+      "license": "LicenseRef-Target-Path-Unclear",
+      "reuse": "reference_only_license_unclear",
+      "license_review": {
+        "repository_text": "MIT covers tools/bot/server/tests/schemas; corpus/examples separately CC-BY-4.0; plugins references not explicitly covered",
+        "local_license_review_text": "third_party/mindie-agent-codex/LICENSE",
+        "local_sha256": "705dc84d7f6a39674fc21b5d6c5b1d361548048986d8bdee76ef1603015210ce",
+        "retrieval": "GitHub contents API raw; review transcription preserved as UTF-8",
+        "copy_target_references": false
+      },
+      "assets": [],
+      "references": [
+        {
+          "upstream_path": "plugins/mindie-agent/skills/mindie-agent/references/domain-skills.md",
+          "git_blob_sha": "259eb7094866f579a964a71ce3efa1d39a7ed2ac",
+          "size_bytes": 8154,
+          "url": "https://github.com/mindie-agent/mindie-agent-codex/blob/1b6c727f79a7abffc409f40ef61c6cbf68fb1267/plugins/mindie-agent/skills/mindie-agent/references/domain-skills.md",
+          "sections": [
+            "1: purpose versus evidence and unknown conditions (concept only)",
+            "4: explicit windows and non-additive measurement (concept only)"
+          ],
+          "vendored": false
+        },
+        {
+          "upstream_path": "plugins/mindie-agent/skills/mindie-agent/references/diagnostic-reasoning.md",
+          "git_blob_sha": "d3db2adfe43b77c6ac7d74fb3e9ed362466cab23",
+          "sha256": "486e8f3debdff3aefcb8bb348da6c9fff581464a91e833374b0314f0794c7726",
+          "size_bytes": 10068,
+          "url": "https://github.com/mindie-agent/mindie-agent-codex/blob/1b6c727f79a7abffc409f40ef61c6cbf68fb1267/plugins/mindie-agent/skills/mindie-agent/references/diagnostic-reasoning.md",
+          "sections": [
+            "1: discriminating hypotheses (concept only)",
+            "2: independent evidence (concept only)"
+          ],
+          "vendored": false
+        }
+      ],
+      "modifications": [
+        "No copied target reference text; only general concepts cited",
+        "Use separately MIT-licensed profiler README for actual union/TaskId procedure adaptation",
+        "No runtime dependency, remote execution, lease or tuning loop"
+      ]
+    }
+  ]
+}

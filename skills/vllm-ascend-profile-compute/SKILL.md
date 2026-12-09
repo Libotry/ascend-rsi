@@ -1,0 +1,30 @@
+---
+name: vllm-ascend-profile-compute
+description: 只读分析既有 vLLM-Ascend profiling 的计算热点、Shape/dtype/format 变体、AICPU 与转换/小算子序列；依据 PMU 能力限制 Bound 假设，不改代码或执行优化实验。
+---
+
+# 计算专题
+
+## 独立装配与边界
+
+必须显式读[输入/隐私/包根约定](<../../shared/references/input-contract.md>)、[指标约定](<../../shared/references/metrics-contract.md>)、[结果约定](<../../shared/references/result-contract.md>)和[计算 SOP](<../../shared/references/compute-playbook.md>)。SOP 实际改写 msagent 四阶段计算规程/降级与 advisor 交叉检查，许可 MulanPSL-2.0；[溯源表](<../../shared/references/upstream-provenance.md>)记录固定指纹与修改。
+
+默认只读本地既有导出，不采集、SSH、安装、NPU、服务启停、改码、benchmark。数据消费前确认受控离线宿主；未知 provider 不读事实，转独立终端 facts-only。云 LLM 消费摘要需事先显式授权指定 provider/字段/范围；不上传原始数据。CLI 本地离线不等于宿主全链路无出站。
+
+P 从显式包根或当前 Skill 真实路径向上最多四层 manifest 解析，校验资产，不依赖 cwd/父 Skill。无 Run 时复用[validate](<../vllm-ascend-profile-validate/SKILL.md>)与公共 prepare；有 Run 先核验源指纹/context_hash/窗口/Rank scope。
+
+## 步骤
+
+1. 调用 `python <P>/shared/scripts/analyze.py topic --run-dir RUN --name compute`，保持冻结范围，不自行编 SQL 或计算新数值。
+2. 先建类型/引擎/流/Top 变体总览，再下钻指定算子。多 Rank 只在同角色、同 workload 内选目标并说明依据，不按全局最大累加时间直接判慢卡。
+3. kernel_name+Shape+dtype+format 分变体；未知 null。设备 work_share 分母为同范围累计工作量，不是 wall 或收益。完整调用才进分布；聚合 CSV 不还原分位数。
+4. 同流加明确依赖才能检查转换/小算子序列；跨流全局时间邻近不拼链。高 Cast/TransData 工作量只能支持候选，不证明冗余/可融合。
+5. 有兼容 PMU/字节/FLOPs/适用峰值证据才提出 Bound 假设；缺则只报热点。AI_CORE 标签、算子名、低 ratio 不证明算力/访存饱和；不猜芯片常数。
+6. 仅把已登记同 scope advisor 产物作交叉证据，检查实际工作表/非空字段并按时间影响排序；无 advisor 继续可用事实，不自动运行或安装工具。
+7. Facts 用 Observation；Findings 分 fact/hypothesis/recommendation、反证与置信理由。请求检查缺能力必须回执，不能删除必需项。
+
+## 路由与交付
+
+下发疑点最多请求一次[schedule](<../vllm-ascend-profile-schedule/SKILL.md>)，通信疑点最多请求一次[communication](<../vllm-ascend-profile-communication/SKILL.md>)；两者择一按证据最有区分力者，交[总控](<../vllm-ascend-profile/SKILL.md>)统一预算。新增窗口/输入新建派生 Run，不反向改上下文。
+
+草案须 validate-topic 通过再 finalize。返回三轴状态、热点/变体证据、竞争解释、限制、未执行验证前提。不能声称运行 NPU、确认收益或将 supported 假设称实验证实。

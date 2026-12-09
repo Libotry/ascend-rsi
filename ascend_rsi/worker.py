@@ -1,0 +1,92 @@
+"""Isolated, bounded CPU extraction worker. Never invokes a framework or device."""
+from __future__ import annotations
+import json
+import os
+from pathlib import Path
+import sys
+
+
+def main():
+    spec_path, output_path = map(Path, sys.argv[1:3])
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    allowed = output_path.parent.resolve()
+    sys.dont_write_bytecode = True
+
+    def check_write(path):
+        if isinstance(path, (str, bytes, os.PathLike)):
+            p = Path(os.fsdecode(path)).resolve()
+            if not p.is_relative_to(allowed):
+                raise PermissionError("worker write outside its run directory")
+
+    def audit(event, args):
+        if event.startswith("socket.") or event in {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn"}:
+            raise PermissionError("network/process execution forbidden in analysis worker")
+        if event == "import" and args and str(args[0]).split(".")[0] in {"torch", "torch_npu", "tensorflow"}:
+            raise PermissionError("framework/device imports forbidden")
+        if event == "open":
+            path, mode, flags = args
+            if isinstance(path, (str, bytes, os.PathLike)):
+                text = os.fsdecode(path)
+                if text.startswith(("/dev/davinci", "/dev/npu", "\\\\.\\")):
+                    raise PermissionError("device paths forbidden")
+            if (mode and any(c in mode for c in "wax+")) or (isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC)):
+                check_write(path)
+        if event in {"os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.utime"}:
+            check_write(args[0])
+        if event in {"os.rename", "os.replace"}:
+            check_write(args[0]); check_write(args[1])
+
+    sys.addaudithook(audit)
+    from .engine import collect, summarize
+    budgets = spec.get("budgets", {})
+    limits = {k: v for k, v in budgets.items() if k in {"max_files", "max_depth", "max_rows", "max_bytes", "max_entries", "max_field_bytes", "max_sql_steps"}}
+    limits["max_rows"] = min(limits.get("max_rows", 1000000), budgets.get("max_total_rows", 4000000))
+    bundle = collect(spec["input_roots"], limits)
+    selection = spec.get("window_selection", {})
+    events = bundle.get("events", [])
+    windows = None
+    kind = selection.get("kind")
+    if kind == "time_range":
+        windows = [{"window_id": "user-window", "rank_key": rank,
+                    "start_ns": int(selection["start_ns"]), "end_ns": int(selection["end_ns"])}
+                   for rank in sorted({e["rank_key"] for e in events})]
+    elif kind == "steps":
+        windows = []
+        selected = sorted({str(x) for x in selection.get("steps", [])})
+        ranks = sorted({e["rank_key"] for e in events})
+        if not ranks:
+            raise ValueError("STEP_NOT_FOUND: no timed events available for requested steps")
+        found_steps = set()
+        missing_pairs = []
+        for rank in ranks:
+            for step in selected:
+                rows = [e for e in events if e["rank_key"] == rank and str(e.get("step")) == step]
+                if rows:
+                    found_steps.add(step)
+                    windows.append({"window_id": "step-" + step, "rank_key": rank,
+                                    "start_ns": min(e["start_ns"] for e in rows),
+                                    "end_ns": max(e["end_ns"] for e in rows)})
+                else:
+                    missing_pairs.append(f"{rank}@step-{step}")
+        missing_steps = [s for s in selected if s not in found_steps]
+        if missing_steps:
+            raise ValueError(f"STEP_NOT_FOUND: requested steps have no complete event boundaries: {', '.join(missing_steps)}")
+        if missing_pairs:
+            bundle.setdefault("limitations", []).append(
+                "Partial step coverage across ranks; missing: " + ", ".join(missing_pairs[:16])
+                + (f" (+{len(missing_pairs) - 16} more)" if len(missing_pairs) > 16 else "")
+            )
+    summary = summarize(events, windows=windows, top_n=spec.get("top_n", 20), capabilities=bundle.get("capabilities")) if kind else None
+    # Event rows remain local evidence; do not return the entire trace to the host.
+    bundle["event_count"] = len(events)
+    bundle["event_samples"] = events[:20]
+    bundle.pop("events", None)
+    output_path.write_text(json.dumps({"bundle": bundle, "summary": summary}, ensure_ascii=False, default=str), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(json.dumps({"status": "failed", "code": getattr(exc, "code", "EXTRACTION_FAILED"), "message": str(exc)}), file=sys.stderr)
+        raise SystemExit(1)
