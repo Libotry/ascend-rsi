@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "status": "preview",
   "entrypoint": "shared/scripts/analyze.py",
+  "root_skill": "SKILL.md",
+  "agents_guide": "AGENTS.md",
   "python": ">=3.11",
   "runtime": "cpu-offline",
   "skills": [
@@ -11,7 +13,9 @@
     "vllm-ascend-profile-overview",
     "vllm-ascend-profile-compute",
     "vllm-ascend-profile-communication",
-    "vllm-ascend-profile-schedule"
+    "vllm-ascend-profile-schedule",
+    "vllm-ascend-profile-memory",
+    "vllm-ascend-profile-compare"
   ],
   "contracts": [
     "va-profile-request/1.0",

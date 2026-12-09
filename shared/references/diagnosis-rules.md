@@ -9,8 +9,10 @@
 | MatMul/转换/小算子 | validate → compute | Shape/PMU 缺失仅耗时事实与假设，不判 Bound |
 | 通信慢/快慢 Rank | validate → 必要 overview → communication | 等待先于传输；入场迟延可请求 compute 或 schedule |
 | 空泡/API慢/下发 | validate → overview → schedule | 先核全流/通信覆盖；被其他流覆盖则反驳“空泡” |
+| 显存峰值/KV Cache/碎片 | validate → memory | `profile_memory=false` 或无显存表回执 `not_applicable`/`insufficient_data`；单步未释放不直接判泄漏 |
+| 优化前后双次对比 | compare | 仅消费两次已定稿 Run；`window_selection`/Rank 集合不一致必须显著标注不可比风险 |
 
-直接调用专题不强制经过总控，也不必运行全部专题。宿主没有 Skill 调用机制时依次加载对应文档，在同一 Agent 内串行执行同样规程；不依赖父子继承、并行子 Agent 或三套完整包。
+仓库根 [SKILL.md](<../../SKILL.md>) 与 `skills/` 下八个 Skill 平级注册；直接调用专题不强制经过总控，也不必运行全部专题。宿主没有 Skill 调用机制时依次加载对应文档，在同一 Agent 内串行执行同样规程；不依赖父子继承、并行子 Agent 或三套完整包。
 
 ## 检查与反证
 

@@ -1,27 +1,29 @@
 # ascend-rsi — vLLM-Ascend 离线 Profiling 分析 Skill 包（Preview）
 
-基于设计文档 [vllm-ascend-profiling-design-v1.md](<docs/vllm-ascend-profiling-design-v1.md>) 实现的独立、纯 CPU、证据优先（evidence-first）离线 Profiling 分析工具与 6 个平级 Skill 集合。
+基于设计文档 [vllm-ascend-profiling-design-v1.md](<docs/vllm-ascend-profiling-design-v1.md>) 实现的独立、纯 CPU、证据优先（evidence-first）离线 Profiling 分析工具。仓库顶层提供总路由 [SKILL.md](<SKILL.md>) 与 Agent 协作规范 [AGENTS.md](<AGENTS.md>)，`skills/` 下提供 8 个平级 Skill（总控 + 7 个专题）。
 
 ## 核心边界
 
 - **仅离线分析已有产物**：输入目录默认只读；不执行采集、SSH、NPU/设备访问、服务启停、依赖安装、代码修改或 benchmark，不声称已运行 NPU 或已证优化收益。
 - **隐私与出站控制**：默认 `strict_offline`；CLI `--facts-only` 路径不连接网络、不调用模型，但 CLI 离线不代表宿主云 LLM 全链路无出站。若需由云 LLM 消费脱敏摘要，须显式授权 `external_llm_authorized`（指定 `provider`、`authorization_ref`、`allowed_fields`）。
 - **确定性事实与推理分离**：所有数值来自共享解析与区间计量引擎生成的 `observations.json`，采用半开整数纳秒区间与 Type-7 完整调用分布；专题推理输出结构化 `Findings` 并经 `validate-topic` 门禁校验后，由 `finalize` 在输出根目录同级原子发布 `summary.md`（大白话核心解读）、`report.md`（完整工程审计报告）与 `result.json`（结构化结果与提交校验）。
-- **Preview 实现范围**：本版本实现标准库离线解析（SQLite 只读无 WAL/侧车 + CSV 显式单位/聚合热点 + Chrome trace 盘点）、统一 CLI 协议与 6 个 Skill；不包含真实 NPU 实测基线、未实现 `--hash-sources` / `--format-version` 选项，也不提供已证实的 Host/PMU/跨机传输因果关联器（保持未验证假设）。
+- **Preview 实现范围**：本版本实现零第三方依赖的标准库离线引擎（SQLite 只读无 WAL/侧车、CSV/聚合热点、`trace_view.json` 流式 Host↔Device 关联、多流 Event DAG、显存剖析、HCCL/通信域与集群剖析、同机单调时钟起跑偏移、`mstt_advisor_*.xlsx` 读取与 opt-in `--chip` 标称 Roofline、双次 Run `compare`）、统一 CLI 协议与顶层总路由 + 8 个平级 Skill；不包含真实 NPU 实测基线、未实现 `--hash-sources` / `--format-version` 选项，也不做无公共时钟的跨机因果归因。
 
-## 目录结构
+## 顶层入口与目录结构
 
 | 路径 | 说明 |
 |---|---|
-| [package-manifest.json](<package-manifest.json>) | Skill 包清单与版本元数据（供 cwd 无关定位与完整性检查） |
-| [ascend_rsi/](<ascend_rsi/>) | 纯 Python 标准库离线引擎（`intervals.py`、`engine.py`、`worker.py`、`cli.py`） |
+| [SKILL.md](<SKILL.md>) | **顶层总路由 Skill**（`name: ascend-rsi`），覆盖全部 7 个专题、`correlate`、`dag`、`--chip` Roofline 与 `compare` 的意图路由与执行入口 |
+| [AGENTS.md](<AGENTS.md>) | **仓库级 Agent 与开发协作规范**（离线只读红线、路由入口、模块职责、不变量与验证命令） |
+| [package-manifest.json](<package-manifest.json>) | Skill 包清单与版本元数据（声明 `root_skill`、`agents_guide` 与 8 个平级 Skill，供 cwd 无关定位与完整性检查） |
+| [ascend_rsi/](<ascend_rsi/>) | 纯 Python 标准库离线引擎（`intervals.py`、`engine.py`、`correlate.py`、`clock_phase.py`、`memory.py`、`comm_detail.py`、`patterns.py`、`advisor_roofline.py`、`dag.py`、`compare.py`、`worker.py`、`cli.py`） |
 | [shared/scripts/analyze.py](<shared/scripts/analyze.py>) | 唯一确定性 CLI 入口（不依赖当前工作目录） |
 | [shared/references/](<shared/references/>) | 8 份共享规程与专题 Playbook（输入、指标、结果、诊断规则、三专题、上游溯源） |
-| [skills/](<skills/>) | 6 个平级 Skill：`vllm-ascend-profile`（总控）、`-validate`、`-overview`、`-compute`、`-communication`、`-schedule` |
+| [skills/](<skills/>) | 8 个平级 Skill：`vllm-ascend-profile`（总控）、`-validate`、`-overview`、`-compute`、`-communication`、`-schedule`、`-memory`、`-compare` |
 | [docs/vllm-ascend-profiling-design-v1.md](<docs/vllm-ascend-profiling-design-v1.md>) | RFC 版架构与契约设计文档 |
 | [third_party/](<third_party/>) | 上游许可证与固定快照留档（仅作溯源参考，运行时不注册、不执行） |
 | [THIRD_PARTY_NOTICES.md](<THIRD_PARTY_NOTICES.md>) / [upstream-lock.json](<upstream-lock.json>) | 上游复用清单、许可证边界、修改说明与固定 SHA/文件哈希 |
-| [tests/](<tests/>) | 离线 CPU 单元测试（引擎、区间数学、CLI 协议与安全约束） |
+| [tests/](<tests/>) | 离线 CPU 单元测试（引擎、区间数学、Host↔Device 关联、DAG/显存/通信/对比扩展、CLI 协议与安全约束） |
 
 ## 上游复用与许可
 

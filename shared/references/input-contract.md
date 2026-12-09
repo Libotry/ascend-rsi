@@ -1,6 +1,6 @@
 # 输入、隐私与共享上下文操作约定
 
-适用于全部六个 Skill；这是操作规程，不是实机性能验收声明。调用前还必须读取[指标约定](<metrics-contract.md>)与[交付约定](<result-contract.md>)。
+适用于仓库根总路由 [SKILL.md](<../../SKILL.md>) 及 `skills/` 下全部八个平级 Skill；这是操作规程，不是实机性能验收声明。调用前还必须读取[指标约定](<metrics-contract.md>)与[交付约定](<result-contract.md>)。
 
 ## 1. 首次读取之前：隐私门禁
 
@@ -11,7 +11,7 @@
 
 ## 2. 包根与允许动作
 
-六 Skill 平级注册，不继承“父 Skill”权限。每个 Skill 显式读本规程、指标与交付约定，再读专题规程。优先采用宿主提供的绝对包根 `P`；否则从当前 Skill 的真实文件路径向上最多四层查找 `package-manifest.json`，验证包身份、共享资产与边界。不得从 cwd 猜根、单独复制 Skill、下载缺失共享资产或改宿主全局配置。缺资产停止并报告 `PACKAGE_ASSET_MISSING`。
+仓库根 [SKILL.md](<../../SKILL.md>) 与 `skills/` 下八个 Skill 平级注册，不继承“父 Skill”权限。每个 Skill 显式读本规程、指标与交付约定，再读专题规程。优先采用宿主提供的绝对包根 `P`；否则从当前 Skill 的真实文件路径向上最多四层查找 `package-manifest.json`，验证包身份、共享资产与边界。不得从 cwd 猜根、单独复制 Skill、下载缺失共享资产或改宿主全局配置。缺资产停止并报告 `PACKAGE_ASSET_MISSING`。
 
 唯一入口约定为 `python <P>/shared/scripts/analyze.py`；用 argv 传入路径，不拼接 Shell/SQL。先 `doctor --package-root P` 核对当前实现支持的命令/后端；未登记能力按 unsupported 处理，不能临时写解析器补齐。
 

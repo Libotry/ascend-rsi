@@ -1,6 +1,6 @@
 ---
 name: vllm-ascend-profile
-description: 对既有 vLLM-Ascend 离线 profiling 导出产物进行总控分析，统一校验、总览及计算/通信/调度专题路由；不采集、不连接设备、不改环境或代码。
+description: 对既有 vLLM-Ascend 离线 profiling 导出产物进行总控分析，统一路由 validate/overview/compute/communication/schedule/memory/compare 专题及 correlate、dag、--chip 标称 Roofline、mstt_advisor 读取与 summary.md/report.md/result.json 三件套输出；不采集、不连接设备、不改环境或代码。
 ---
 
 # vLLM-Ascend 离线 Profiling 总控
@@ -24,10 +24,10 @@ description: 对既有 vLLM-Ascend 离线 profiling 导出产物进行总控分�
 | 算子/Shape/转换/融合候选 | validate → [compute](<../vllm-ascend-profile-compute/SKILL.md>)（自动扫描同流 Cast/小算子簇、支持已有 `mstt_advisor_*.xlsx` 交叉参考及显式 `--chip` 标称 Roofline） |
 | 通信/HCCL/快慢 Rank | validate → 必要 overview → [communication](<../vllm-ascend-profile-communication/SKILL.md>)（支持 SQLite HCCL 逐实例、并行通信域映射、`cluster_analysis_output` 及同机单调时钟起跑偏移估算） |
 | 空泡/API慢/Host下发/多流DAG | validate → overview → [schedule](<../vllm-ascend-profile-schedule/SKILL.md>)（可配合 `correlate` 下钻 Host 空窗与 `dag` 构建多流关键路径） |
-| 显存/KV Cache/碎片 | validate → `topic --name memory`（读取 `memory_record`/`operator_memory`/`npu_module_mem` 或 SQLite `MEMORY_RECORD`；`profile_memory=false` 时回执 `not_applicable`） |
-| 双次优化前后对比 | 对两次已完成 Run 调用 `compare --baseline RUN_A --candidate RUN_B --output OUT`，同级输出 `summary.md`/`report.md`/`result.json` |
+| 显存/KV Cache/碎片 | validate → [memory](<../vllm-ascend-profile-memory/SKILL.md>)（读取 `memory_record`/`operator_memory`/`npu_module_mem` 或 SQLite `MEMORY_RECORD`；`profile_memory=false` 时回执 `not_applicable`） |
+| 双次优化前后对比 | [compare](<../vllm-ascend-profile-compare/SKILL.md>)（对两次已完成 Run 调用 `compare --baseline RUN_A --candidate RUN_B --output OUT`，同级输出 `summary.md`/`report.md`/`result.json`） |
 
-六 Skill 平级且可直接调用；没有子 Skill 调度机制时，在同一 Agent 内顺序加载对应文档，不创建三套上游 Agent。
+八 Skill（总控 + 七专题，并与仓库根 [SKILL.md](<../../SKILL.md>) 对齐）平级且可直接调用；没有子 Skill 调度机制时，在同一 Agent 内顺序加载对应文档，不创建三套上游 Agent。
 
 ## 操作步骤
 

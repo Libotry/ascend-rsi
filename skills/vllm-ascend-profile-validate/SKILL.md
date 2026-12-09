@@ -27,6 +27,6 @@ description: 只读校验既有 vLLM-Ascend profiling 数据的格式、字段�
 
 - 用户只要校验：在运行目录同级发布 `summary.md`、`report.md`、`result.json` 并返回三轴回执后停止。
 - 全面分析：显式转[总控](<../vllm-ascend-profile/SKILL.md>)或[overview](<../vllm-ascend-profile-overview/SKILL.md>)。
-- 用户指定专题：只转[compute](<../vllm-ascend-profile-compute/SKILL.md>)、[communication](<../vllm-ascend-profile-communication/SKILL.md>)或[schedule](<../vllm-ascend-profile-schedule/SKILL.md>)所需检查，不强制跑全套。
+- 用户指定专题：只转[compute](<../vllm-ascend-profile-compute/SKILL.md>)、[communication](<../vllm-ascend-profile-communication/SKILL.md>)、[schedule](<../vllm-ascend-profile-schedule/SKILL.md>)、[memory](<../vllm-ascend-profile-memory/SKILL.md>)或[compare](<../vllm-ascend-profile-compare/SKILL.md>)所需检查，不强制跑全套。
 
 不宣布已做实机验证；所有数值来自公共底座且有 Observation/定位引用。溯源见[来源清单](<../../shared/references/upstream-provenance.md>)。
